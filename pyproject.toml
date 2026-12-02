@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "autoavsr"
+version = "0.1.0"
+description = "Auto-AVSR (ICASSP 2023) single-GPU reproduction on mmengine"
+requires-python = ">=3.9"
+dependencies = [
+    "torch>=2.0",
+    "torchvision>=0.15",
+    "numpy>=1.24",
+    "mmengine>=0.10.0",
+]
+
+[tool.setuptools.packages.find]
+include = ["autoavsr*"]

@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+work_dirs/
+dummy_data/
+*.pth
+*.ckpt
+data/
+
+.venv/
+docs

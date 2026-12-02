@@ -1,0 +1,20 @@
+# 运行时（与复现指南 §2 的 main 分支环境一致：torch 2.x + mmengine）
+torch>=2.0
+torchvision>=0.15
+numpy>=1.24
+mmengine>=0.10.0
+
+# 真实数据（LRS3）做标签/评测时需要：复制官方仓库的 spm/unigram/ 过来
+sentencepiece>=0.1.99
+
+# 可视化（TensorBoard）：训练/评测时自动写 events，tensorboard --logdir work_dirs
+# 不想用就删掉 configs/_base_/default_runtime.py 里 TensorboardVisBackend 那一行
+tensorboard>=2.10
+
+# 可选：跑单元测试
+pytest>=7.0
+
+# 说明：
+# - 不依赖 torchaudio：wav 用标准库 wave 读、mp4 用 torchvision.io.read_video 读。
+# - 不依赖 mmpretrain/mmcv：见 README “为什么是 mmengine 而不是 mmpretrain 模型库”。
+# - 不依赖 fairseq / hydra：那是官方 v1.0.0 的依赖，本仓库只覆盖复现指南的 T2（训练管线）。

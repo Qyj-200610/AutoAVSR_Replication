@@ -1,0 +1,93 @@
+# LRS3 视觉（VSR）数据管线，对齐官方 datamodule/transforms.py。
+# 预处理产物：lrs3_video_seg16s/xxx.mp4 + xxx.wav（96x96 RGB, 25 fps）。
+data_root = 'data/prep'
+label_dir = 'labels'
+train_ann = f'{label_dir}/lrs3_train_transcript_lengths_seg16s.csv'
+test_ann = f'{label_dir}/lrs3_test_transcript_lengths_seg16s.csv'
+
+# SentencePiece 词表：从官方仓库拷 spm/unigram/ 过来（复现指南 §3.3）
+spm_dir = 'spm/unigram'
+data_tokenizer = dict(
+    type='SentencePiece',
+    model_path=f'{spm_dir}/unigram5000.model',
+    units_path=f'{spm_dir}/unigram5000_units.txt')
+
+# 训练期加噪用的 babble（从官方仓库拷 datamodule/babble_noise.wav）
+noise_path = 'datamodule/babble_noise.wav'
+
+train_pipeline = [
+    dict(type='LoadVideo'),
+    dict(type='VideoToTensor'),
+    dict(type='RandomCrop', size=88),
+    dict(type='Grayscale'),
+    dict(type='AdaptiveTimeMask', window=10, stride=25, key='video'),
+    dict(type='Normalize', mean=0.421, std=0.165),
+    dict(type='PackInputs', tokenizer=data_tokenizer, with_text=False, modality='video'),
+]
+
+eval_pipeline = [
+    dict(type='LoadVideo'),
+    dict(type='VideoToTensor'),
+    dict(type='CenterCrop', size=88),
+    dict(type='Grayscale'),
+    dict(type='Normalize', mean=0.421, std=0.165),
+    dict(type='PackInputs', tokenizer=data_tokenizer, with_text=True, modality='video'),
+]
+
+train_dataloader = dict(
+    batch_size=1,  # 会被 mmengine pop 掉传给 batch_sampler，占位用
+    batch_sampler=dict(
+        type='ByFrameCountBatchSampler', max_frames=1200, shuffle=True),
+    sampler=dict(type='DefaultSampler', shuffle=False, round_up=False),
+    dataset=dict(
+        type='AVSRDataset',
+        data_root=data_root,
+        ann_file=train_ann,
+        pipeline=train_pipeline,
+        modality='video',
+        tokenizer=data_tokenizer,
+        with_text=False),
+    num_workers=10,
+    persistent_workers=True,
+    pin_memory=True,
+    collate_fn=dict(type='pad_collate'),
+)
+
+val_dataloader = dict(
+    batch_size=1,
+    batch_sampler=dict(
+        type='ByFrameCountBatchSampler', max_frames=2000, shuffle=False),
+    sampler=dict(type='DefaultSampler', shuffle=False, round_up=False),
+    dataset=dict(
+        type='AVSRDataset',
+        data_root=data_root,
+        ann_file=test_ann,
+        pipeline=eval_pipeline,
+        modality='video',
+        tokenizer=data_tokenizer,
+        with_text=True),
+    num_workers=4,
+    persistent_workers=True,
+    pin_memory=True,
+    collate_fn=dict(type='pad_collate'),
+)
+
+test_dataloader = dict(
+    batch_size=1,
+    sampler=dict(type='DefaultSampler', shuffle=False, round_up=False),
+    dataset=dict(
+        type='AVSRDataset',
+        data_root=data_root,
+        ann_file=test_ann,
+        pipeline=eval_pipeline,
+        modality='video',
+        tokenizer=data_tokenizer,
+        with_text=True),
+    num_workers=4,
+    persistent_workers=True,
+    pin_memory=True,
+    collate_fn=dict(type='pad_collate'),
+)
+
+val_evaluator = dict(type='LossMetric')
+test_evaluator = dict(type='WERMetric')
