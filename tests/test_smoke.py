@@ -294,6 +294,39 @@ def test_tensorboard_writes_events(tmp_path):
     assert 'val/loss' in tags
 
 
+def test_pyav_compat_with_av19_and_av18():
+    """PyAV 19 删了 metadata_errors，老 torchvision 还在传 → 要自动丢掉。"""
+    import types
+
+    from autoavsr.datasets.readers import ensure_pyav_compat
+
+    seen = {}
+
+    def open_new(*args, **kwargs):
+        if 'metadata_errors' in kwargs:
+            raise TypeError(
+                "open() got an unexpected keyword argument 'metadata_errors'")
+        seen['new'] = kwargs
+        return 'ok'
+
+    fake19 = types.SimpleNamespace(__version__='19.0.0', open=open_new)
+    ensure_pyav_compat(fake19)
+    assert fake19.open('x.mp4', metadata_errors='ignore') == 'ok'
+    assert 'metadata_errors' not in seen['new']
+    # 幂等：再调一次不应重复包装
+    ensure_pyav_compat(fake19)
+    assert fake19.open('x.mp4', metadata_errors='ignore') == 'ok'
+
+    def open_old(*args, **kwargs):
+        seen['old'] = kwargs
+        return 'ok'
+
+    fake18 = types.SimpleNamespace(__version__='18.1.0', open=open_old)
+    ensure_pyav_compat(fake18)
+    assert fake18.open('x.mp4', metadata_errors='ignore') == 'ok'
+    assert seen['old']['metadata_errors'] == 'ignore'
+
+
 def test_test_scalar_hook():
     from autoavsr.engine.hooks import TestScalarHook
 

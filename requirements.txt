@@ -7,6 +7,10 @@ mmengine>=0.10.0
 # 真实数据（LRS3）做标签/评测时需要：复制官方仓库的 spm/unigram/ 过来
 sentencepiece>=0.1.99
 
+# 视频解码走 torchvision → PyAV。PyAV 19（2026-09）删除了 av.open(metadata_errors=...)，
+# 而 torchvision<=0.21 仍会传；本仓库 autoavsr/datasets/readers.py 已自动兼容。
+# 想彻底避开这个版本冲突，可以固定：pip install "av<19"
+
 # 可视化（TensorBoard）：训练/评测时自动写 events，tensorboard --logdir work_dirs
 # 不想用就删掉 configs/_base_/default_runtime.py 里 TensorboardVisBackend 那一行
 tensorboard>=2.10

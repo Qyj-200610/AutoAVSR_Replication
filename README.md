@@ -496,12 +496,14 @@ optim_wrapper = dict(type='AmpOptimWrapper', loss_scale='dynamic',
 | `--resume` 报 `UnpicklingError: Weights only load failed` | 已内建 `enable_legacy_torch_load()`；确认用的是 `tools/train.py` 入口（它会自动降级 `torch.load`） |
 | `[resume] 找不到 last_checkpoint` | `--work-dir` 没指向上次训练目录；用 `--resume <epoch_x.pth>` 显式指定 |
 | `check_paths` 报几条不存在 | 看"状态"列：`AUTO`（work_dir）忽略；`TODO` 按说明做（拷 spm / 生成 0to100 / 拷噪声）；`MISSING`（data_root、ann_file）才是硬错误 |
+| `TypeError: open() got an unexpected keyword argument 'metadata_errors'` | PyAV **19.0.0（2026-09-29）删除了** `av.open(metadata_errors=...)`，而 torchvision（≤0.21）的 `read_video` 还在传。本仓库 `readers.py` 已自动兼容（丢弃该参数）+ PyAV 直解兜底；想彻底避开：`pip install "av<19"` |
+| 读 mp4 报 `Could not load libtorchcodec` | torchvision 新版本改走 torchcodec：`pip install torchcodec` + 系统 ffmpeg；或用 `pip install "av<19"` 走 PyAV 路径 |
 
 ---
 
 ## 10. 已验证
 
-- `pytest tests/test_smoke.py`：17 passed（CPU，~4 s）。
+- `pytest tests/test_smoke.py`：18 passed（CPU，~4 s）。
 - `make_dummy_data` → `train`（VSR 2 epoch / ASR 40 epoch）→ `test`（beam 解码 + WER）
   → `demo`（单条）全链路在 Windows + CPU、torch 2.11 + mmengine 0.10.7 跑通；
   ASR smoke 训练 loss 22→7、`decoder_acc` 0.93、训练集 WER 46%。
