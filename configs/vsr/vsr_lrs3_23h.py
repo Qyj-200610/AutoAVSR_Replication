@@ -22,7 +22,7 @@ optim_wrapper = dict(optimizer=dict(lr=2e-4))
 #    想跑 23 h：先 `python tools/limit_length.py --labels-dir <labels> --max-length 100`
 #    生成 *_0to100.csv，再把下面 ann_file 改回 'labels/lrs3_train_transcript_lengths_seg16s_0to100.csv'。
 train_dataloader = dict(
-    dataset=dict(ann_file='labels/lrs3_train_transcript_lengths_seg16s.csv'),
+    dataset=dict(ann_file='/public2/yijun-qian/AutoAVSR_Replication/data/labels/lrs3_train_transcript_lengths_seg16s_0to100.csv'),
     # 单卡 24 GB：1200 帧起步，显存富余再试 1600/1800（复现指南 §8）
     batch_sampler=dict(max_frames=1200),
 )

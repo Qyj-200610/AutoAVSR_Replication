@@ -9,7 +9,9 @@ _base_ = [
 optim_wrapper = dict(optimizer=dict(lr=2e-4))
 
 train_dataloader = dict(
-    dataset=dict(ann_file='labels/lrs3_train_transcript_lengths_seg16s_0to100.csv'),
+    dataset=dict(
+        ann_file='/public2/yijun-qian/AutoAVSR_Replication/data/labels/'
+                 'lrs3_train_transcript_lengths_seg16s_0to100.csv'),
     batch_sampler=dict(max_frames=1200),
 )
 

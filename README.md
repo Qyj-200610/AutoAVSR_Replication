@@ -66,6 +66,7 @@ tools/
 ├── check_model.py          # 打印参数量，对照论文 §3.3
 ├── check_paths.py          # 打印配置里各路径的解析结果（换机器先跑）
 ├── check_train.py          # 训练前自检：读一批真实数据 + 前向反向 + 显存/速度
+├── build_labels_from_text.py  # label 词表不匹配时，用 text+官方 spm 重建 token id
 ├── inspect_tensorboard.py  # 不开网页检查 events 里的曲线（ssh 排查用）
 ├── make_dummy_data.py      # 造合成数据（npy + wav + csv）
 ├── check_labels.py         # label csv 体检（段数/小时数/token 越界/缺文件）
@@ -124,7 +125,7 @@ tensorboard --logdir /public2/yijun-qian/AutoAVSR_Replication/work_dirs --port 6
 | 预处理数据根目录 | `/public/dataset/LRS3_preprocessed` | `configs/_base_/datasets/*.py` 的 `data_root` |
 | 视频 + 音频 | `/public/dataset/LRS3_preprocessed/lrs3/lrs3_video_seg16s/*.mp4` + `*.wav` | 代码按 `root/lrs3/<rel_path>` 拼 |
 | 转写文本（不读） | `/public/dataset/LRS3_preprocessed/lrs3/lrs3_text_seg16s/*.txt` | — |
-| label csv | `/public/dataset/LRS3_preprocessed/labels/*.csv` | 各 dataset config 的 `ann_file='labels/...'` |
+| label csv（重建后） | `/public2/yijun-qian/AutoAVSR_Replication/data/labels/*.csv` | 各 dataset config 的 `ann_file`（绝对路径） |
 | SentencePiece 词表 | `/public2/yijun-qian/AutoAVSR_Replication/spm/unigram/` | `configs/_base_/models/*.py` 的 `model_spm_dir` |
 | babble 噪声 | `/public2/yijun-qian/AutoAVSR_Replication/datamodule/babble_noise.wav` | dataset config 的 `noise_path` |
 | 训练输出 | `/public2/yijun-qian/AutoAVSR_Replication/work_dirs/<exp>` | 各 config 的 `work_dir` |
@@ -196,24 +197,107 @@ ls -lh /public2/yijun-qian/AutoAVSR_Replication/datamodule/
 
 ### 4.2 23 h 子集（T2）
 
-全量 label 已有，直接用 `limit_length.py` 过滤出 ≤4 s 的片段：
+> 本机的情况：原始 label 的词表与 `spm/unigram` 不匹配（id 到 5047），且数据集只读。
+> 所以 23 h 子集和重编码用**同一条命令**完成，产物写到仓库的 `data/labels/`：
 
 ```bash
-python tools/limit_length.py \
-    --labels-dir /public/dataset/LRS3_preprocessed/labels --max-length 100
-# → /public/dataset/LRS3_preprocessed/labels/lrs3_train_transcript_lengths_seg16s_0to100.csv
+cd /public2/yijun-qian/AutoAVSR_Replication
+
+# 训练集：只保留 <=100 帧（4 s）的片段，并用官方 spm 重编码
+python tools/build_labels_from_text.py \
+    --data-root /public/dataset/LRS3_preprocessed \
+    --src-csv /public/dataset/LRS3_preprocessed/labels/lrs3_train_transcript_lengths_seg16s.csv \
+    --max-frames 100 \
+    --out-dir /public2/yijun-qian/AutoAVSR_Replication/data/labels
+# → data/labels/lrs3_train_transcript_lengths_seg16s_0to100.csv
+
+# 测试集（WER 参考文本也必须用同一套词表）
+python tools/build_labels_from_text.py \
+    --data-root /public/dataset/LRS3_preprocessed \
+    --src-csv /public/dataset/LRS3_preprocessed/labels/lrs3_test_transcript_lengths_seg16s.csv \
+    --out-dir /public2/yijun-qian/AutoAVSR_Replication/data/labels
+# → data/labels/lrs3_test_transcript_lengths_seg16s.csv
 ```
 
-再体检一次（token 还原正确性 + 文件存在性）：
+**配置里已经默认指向这两个文件**，所以重建完直接训练即可（不需要 `--cfg-options`）：
+
+```bash
+python tools/train.py configs/vsr/vsr_lrs3_23h.py
+```
+
+体检（可选）：
 
 ```bash
 python tools/check_labels.py \
-    --ann-file /public/dataset/LRS3_preprocessed/labels/lrs3_train_transcript_lengths_seg16s_0to100.csv \
-    --data-root /public/dataset/LRS3_preprocessed --check-files \
-    --tokenizer '{"type":"SentencePiece","model_path":"/public2/yijun-qian/AutoAVSR_Replication/spm/unigram/unigram5000.model","units_path":"/public2/yijun-qian/AutoAVSR_Replication/spm/unigram/unigram5000_units.txt"}'
+    --ann-file /public2/yijun-qian/AutoAVSR_Replication/data/labels/lrs3_train_transcript_lengths_seg16s_0to100.csv \
+    --data-root /public/dataset/LRS3_preprocessed --check-files
 ```
 
-（如果要重新预处理或做 23 h 子集的"先筛后处理"，见指南 §3.2–§3.4；本机已经预处理完。）
+（如果要重新预处理或做"先筛后处理"，见指南 §3.2–§3.4；本机已经预处理完。）
+
+### 4.2.1 label 的 token id 与 spm 词表不匹配怎么办
+
+`label csv` 第 4 段必须是用**同一套** `spm/unigram` 编码的 id（官方 5002 = blank + 5000 + eos）。
+如果数据是别人预处理的、用了另一套分词器，id 会超出 0–5001，表现为：
+
+- `check_train.py` 打印 `token id 范围: [2, 5047]` 并报 `token id >= vocab_size`；
+- 或训练时 `CUDA error: device-side assert triggered`（`srcIndex < srcSelectDimSize`）。
+
+先扫一遍确认（不需要 GPU）：
+
+```bash
+python - <<'PY'
+p = '/public/dataset/LRS3_preprocessed/labels/lrs3_train_transcript_lengths_seg16s.csv'
+lo, hi, bad = 10**9, -1, 0
+for line in open(p):
+    ids = [int(x) for x in line.strip().split(',')[3].split()]
+    if ids:
+        lo, hi = min(lo, min(ids)), max(hi, max(ids))
+        bad += any(x < 0 or x > 5001 for x in ids)
+print('id range', lo, hi, 'bad lines', bad)
+PY
+```
+
+**数据集只读也能修**：用数据里的 `lrs3_text_seg16s/*.txt` 重新编码，把新 csv 写到**仓库目录**
+（`AutoAVSR_Replication/data/labels`，已在 .gitignore）。`configs/_base_/datasets/*.py` 里的
+`label_root` 已经指向这个目录，所以训练时不用再传 `--cfg-options`；视频/音频仍从只读的 `data_root` 读。
+
+```bash
+cd /public2/yijun-qian/AutoAVSR_Replication
+
+# 训练集：顺带筛出 23 h（<=100 帧 = 4 s）
+python tools/build_labels_from_text.py \
+    --data-root /public/dataset/LRS3_preprocessed \
+    --src-csv /public/dataset/LRS3_preprocessed/labels/lrs3_train_transcript_lengths_seg16s.csv \
+    --max-frames 100 \
+    --out-dir /public2/yijun-qian/AutoAVSR_Replication/data/labels
+
+# 测试集（WER 的参考文本也要用同一套词表还原）
+python tools/build_labels_from_text.py \
+    --data-root /public/dataset/LRS3_preprocessed \
+    --src-csv /public/dataset/LRS3_preprocessed/labels/lrs3_test_transcript_lengths_seg16s.csv \
+    --out-dir /public2/yijun-qian/AutoAVSR_Replication/data/labels
+```
+
+产物：
+
+```
+data/labels/lrs3_train_transcript_lengths_seg16s_0to100.csv   # 23 h 子集，id 已重编码
+data/labels/lrs3_test_transcript_lengths_seg16s.csv           # 测试集，id 已重编码
+```
+
+工具结束时会打印 `token id 最大值`（应 ≤ 5001）和 `缺 text 文件` 数。重建完直接训练
+（配置里的 `label_root` 已指向 `data/labels`；`tools/train.py` 启动时也会打印实际使用的三个 `ann_file`）：
+
+```bash
+python tools/train.py configs/vsr/vsr_lrs3_23h.py
+```
+
+> 换机器/换仓库路径时，改 `configs/_base_/datasets/*.py` 的 `label_root`（一处）即可；
+> `data_root` 不用动。也可临时 `--cfg-options train_dataloader.dataset.ann_file=<绝对路径>` 覆盖。
+
+如果重建后 `token id 最大值` 仍 > 5001，或者 `缺 text 文件` 很多，说明 text 目录和 video 目录不是一一镜像，
+把工具最后几行输出贴出来再调。
 
 ### 4.3 训练
 
@@ -498,6 +582,8 @@ optim_wrapper = dict(type='AmpOptimWrapper', loss_scale='dynamic',
 | `check_paths` 报几条不存在 | 看"状态"列：`AUTO`（work_dir）忽略；`TODO` 按说明做（拷 spm / 生成 0to100 / 拷噪声）；`MISSING`（data_root、ann_file）才是硬错误 |
 | `TypeError: open() got an unexpected keyword argument 'metadata_errors'` | PyAV **19.0.0（2026-09-29）删除了** `av.open(metadata_errors=...)`，而 torchvision（≤0.21）的 `read_video` 还在传。本仓库 `readers.py` 已自动兼容（丢弃该参数）+ PyAV 直解兜底；想彻底避开：`pip install "av<19"` |
 | 读 mp4 报 `Could not load libtorchcodec` | torchvision 新版本改走 torchcodec：`pip install torchcodec` + 系统 ffmpeg；或用 `pip install "av<19"` 走 PyAV 路径 |
+| `CUDA error: device-side assert triggered`（紧跟 `srcIndex < srcSelectDimSize`，报错点却落在 `torch.tril` 之类） | CUDA 的 assert 是**异步**的：真正出错的是前面某次 index 越界，最常见是 label 的 token id ≥ `vocab_size`（embedding / CTC gather）。用 `CUDA_LAUNCH_BLOCKING=1` 或 `--device cpu` 复跑定位；本仓库已在 dataset 加载时校验 token id 并直接报出**行号 + 越界值**。修法见 §4.2.1（重建 label） |
+| `token id ... >= vocab_size` / label id 到 5047 | 数据是用别的 SPM 编码的；用 `tools/build_labels_from_text.py` 以官方 `spm/unigram` 重建（§4.2.1），或换回原分词器 |
 
 ---
 

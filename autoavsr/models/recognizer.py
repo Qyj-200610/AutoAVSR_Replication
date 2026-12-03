@@ -166,6 +166,14 @@ class AutoAVSR(BaseModel):
 
     def _forward_loss(self, feat: torch.Tensor, mask: torch.Tensor,
                       ilens: torch.Tensor, targets: torch.Tensor) -> dict:
+        # token id 必须在词表内，否则 CUDA 会抛 "device-side assert triggered"
+        # （embedding/CTC 的 index_select 越界，报错点还常常错位到别的算子）
+        if targets.numel() > 0:
+            max_id = int(targets.max().item())
+            if max_id >= self.vocab_size:
+                raise ValueError(
+                    f'label 里有 token id {max_id} >= vocab_size {self.vocab_size}；'
+                    'label csv 与 spm 词表不匹配（或 config 的 vocab_size 写小了）')
         ys_in, ys_out = self._add_sos_eos(targets)
         decoder_out = self.decoder(ys_in, feat, mask)
         target_lengths = (targets != self.ignore_id).sum(dim=1)

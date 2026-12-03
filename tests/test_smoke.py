@@ -294,6 +294,18 @@ def test_tensorboard_writes_events(tmp_path):
     assert 'val/loss' in tags
 
 
+def test_out_of_range_target_raises_clear_error():
+    """token id 越界要给 Python 错误，而不是 GPU 上的 device-side assert。"""
+    model = _tiny_model()
+    batch = dict(
+        inputs=torch.randn(1, 8, 1, 88, 88),
+        input_lengths=torch.tensor([8]),
+        targets=torch.tensor([[9999]]),
+    )
+    with pytest.raises(ValueError, match='vocab_size'):
+        model(**batch, mode='loss')
+
+
 def test_pyav_compat_with_av19_and_av18():
     """PyAV 19 删了 metadata_errors，老 torchvision 还在传 → 要自动丢掉。"""
     import types

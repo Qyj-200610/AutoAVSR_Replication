@@ -87,6 +87,14 @@ def main():
         steps = compute_steps_per_epoch(cfg)
         resolve_epoch_schedule(cfg, steps)
 
+    # 打印实际使用的数据/label 路径，避免"以为换了其实没换"
+    for split in ('train', 'val', 'test'):
+        dataset_cfg = (cfg.get(f'{split}_dataloader') or {}).get('dataset')
+        if not dataset_cfg:
+            continue
+        print(f'[{split}] data_root={dataset_cfg.get("data_root")} '
+              f'ann_file={dataset_cfg.get("ann_file")}')
+
     runner = Runner.from_cfg(cfg)
     try:
         print(f'[TensorBoard] 事件目录: {osp.join(runner.log_dir, "vis_data")}')

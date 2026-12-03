@@ -66,7 +66,7 @@ def main():
     n_params = sum(p.numel() for p in model.parameters()) / 1e6
     model.to(args.device).train()
     optimizer = torch.optim.AdamW(model.parameters(), lr=1e-5)
-    print(f'      {n_params:.1f} M 参数，device={args.device}')
+    print(f'      {n_params:.1f} M 参数，device={args.device}，vocab_size={model.vocab_size}')
 
     print('[4/5] 读一批真实数据 + 前向反向 ...')
     iterator = iter(loader)
@@ -81,8 +81,16 @@ def main():
                 print('      inputs:', tuple(batch['inputs'].shape))
             if 'audios' in batch:
                 print('      audios:', tuple(batch['audios'].shape))
+            valid = batch['targets'][batch['targets'] >= 0]
             print('      targets:', tuple(batch['targets'].shape),
                   '长度:', batch['targets'].ne(-1).sum(dim=1).tolist()[:8])
+            if valid.numel():
+                lo, hi = int(valid.min()), int(valid.max())
+                print(f'      token id 范围: [{lo}, {hi}]，vocab_size={model.vocab_size}')
+                if hi >= model.vocab_size:
+                    raise SystemExit(
+                        f'❌ token id {hi} >= vocab_size {model.vocab_size}：'
+                        'label csv 与 spm 词表不匹配（会用错词表重新生成 label，或改 config 的 vocab_size/spm）')
         output = model(**batch, mode='loss')
         output['loss'].backward()
         grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1e9).item()
