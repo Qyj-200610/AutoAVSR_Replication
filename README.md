@@ -62,8 +62,10 @@ configs/
 ├── avsr/avsr_lrs3_eval.py
 └── _smoke_/{vsr_dummy,asr_dummy}.py   # 假数据最小闭环
 tools/
-├── train.py test.py demo.py
+├── train.py test.py demo.py run_bg.sh   # run_bg.sh：tmux/nohup 后台启动
 ├── check_model.py          # 打印参数量，对照论文 §3.3
+├── check_paths.py          # 打印配置里各路径的解析结果（换机器先跑）
+├── check_train.py          # 训练前自检：读一批真实数据 + 前向反向 + 显存/速度
 ├── inspect_tensorboard.py  # 不开网页检查 events 里的曲线（ssh 排查用）
 ├── make_dummy_data.py      # 造合成数据（npy + wav + csv）
 ├── check_labels.py         # label csv 体检（段数/小时数/token 越界/缺文件）
@@ -78,7 +80,8 @@ tests/test_smoke.py         # 14 个 CPU 单测（形状/数值/解码/WER/sampl
 ## 3. 快速开始（无需数据集，5 分钟）
 
 ```bash
-pip install -r requirements.txt      # torch/torchvision/numpy/mmengine
+cd /public2/yijun-qian/AutoAVSR_Replication      # 仓库位置（本机）
+pip install -r requirements.txt      # torch/torchvision/numpy/mmengine/tensorboard
 # 或者：pip install -e .
 
 # 1) 造合成数据：12 条训练 + 4 条测试（96x96 npy 帧 + 16 kHz wav + label csv）
@@ -101,7 +104,7 @@ python tools/demo.py configs/_smoke_/vsr_dummy.py \
 python -m pytest tests/test_smoke.py -q
 
 # 6) 看曲线（训练时已自动写 events；详见 §5）
-tensorboard --logdir work_dirs --port 6006
+tensorboard --logdir /public2/yijun-qian/AutoAVSR_Replication/work_dirs --port 6006
 ```
 
 预期结果：训练 loss 从 ~21 降到 ~19（VSR，视频是随机噪声，学不到东西）；
@@ -112,96 +115,219 @@ tensorboard --logdir work_dirs --port 6006
 
 ---
 
-## 4. 真实 LRS3 流程（对应指南 §3–§6）
+## 4. 真实 LRS3 流程（本机路径已写进配置）
 
-### 4.1 准备预处理产物
+### 4.1 数据与依赖位置
 
-按指南 §3.2 用 **官方 v1.0.0 的 `preparation/`** 生成（main 的脚本有 bug，见指南坑 2）：
-
-```
-/data/prep/
-├── lrs3/lrs3_video_seg16s/xxx.mp4 + xxx.wav
-└── labels/lrs3_{train,test}_transcript_lengths_seg16s.csv
-```
-
-把官方仓库里的两样东西拷过来（本仓库不附带）：
+| 用途 | 路径 | 在哪配 |
+|---|---|---|
+| 预处理数据根目录 | `/public/dataset/LRS3_preprocessed` | `configs/_base_/datasets/*.py` 的 `data_root` |
+| 视频 + 音频 | `/public/dataset/LRS3_preprocessed/lrs3/lrs3_video_seg16s/*.mp4` + `*.wav` | 代码按 `root/lrs3/<rel_path>` 拼 |
+| 转写文本（不读） | `/public/dataset/LRS3_preprocessed/lrs3/lrs3_text_seg16s/*.txt` | — |
+| label csv | `/public/dataset/LRS3_preprocessed/labels/*.csv` | 各 dataset config 的 `ann_file='labels/...'` |
+| SentencePiece 词表 | `/public2/yijun-qian/AutoAVSR_Replication/spm/unigram/` | `configs/_base_/models/*.py` 的 `model_spm_dir` |
+| babble 噪声 | `/public2/yijun-qian/AutoAVSR_Replication/datamodule/babble_noise.wav` | dataset config 的 `noise_path` |
+| 训练输出 | `/public2/yijun-qian/AutoAVSR_Replication/work_dirs/<exp>` | 各 config 的 `work_dir` |
 
 ```bash
-cp -r auto_avsr/spm            ./spm              # SentencePiece 词表（5000）
-cp auto_avsr/datamodule/babble_noise.wav ./datamodule/   # 训练加噪用（表 5 必需）
+cd /public2/yijun-qian/AutoAVSR_Replication
+
+# 打印配置解析后的绝对路径（不检查存在性，纯确认）
+python tools/check_paths.py configs/vsr/vsr_lrs3_23h.py
+
+# 真实数据体检（--check-files 才会去核对文件）
+python tools/check_labels.py \
+    --ann-file /public/dataset/LRS3_preprocessed/labels/lrs3_train_transcript_lengths_seg16s.csv \
+    --data-root /public/dataset/LRS3_preprocessed --check-files
 ```
 
-> 没有 `babble_noise.wav` 也能训练：`AddNoise` 会打一条警告并跳过加噪。
+`check_paths.py` 的输出分四种状态，**只有 MISSING 会阻塞训练**：
+
+| 状态 | 含义 | 要做什么 |
+|---|---|---|
+| `OK` | 文件存在 | — |
+| `AUTO` | `work_dir` 这类运行时才创建的目录 | 忽略 |
+| `TODO` | 流程上还差一步 | 按"说明"列做：拷 `spm/`、生成 23 h 子集（`limit_length.py`）、拷噪声 |
+| `MISSING` | 必需文件不存在，训练会直接报错 | `data_root` → 检查挂载；`ann_file` → `ls labels/` 看真实文件名，改 `ann_file`/`label_dir` |
+
+> 常见情况：报 "4 条不存在" 往往是 **`_0to100.csv`（还没做 23 h 子集）+ `spm` 两个文件 + `work_dir`**，
+> 前三条按上面的 TODO 做掉，`work_dir` 忽略即可。
+
+**「官方仓库」= 论文作者的代码，不是本仓库**
+
+- 地址：https://github.com/mpc001/auto_avsr （Apache-2.0，Imperial College London）
+- 我们要从里面拿**两样东西**：`spm/unigram/`（SentencePiece 5000 词表，2 个文件）
+  和 `datamodule/babble_noise.wav`（15 MB，训练加噪 / 表 5 用）。
+- `main` 和 `v1.0.0` **都行**：这两个文件在两个版本里一致（我们核对过）。
+
+```bash
+# 1) clone 官方仓库（只取最近一次提交，快）
+cd /public2/yijun-qian
+git clone --depth 1 https://github.com/mpc001/auto_avsr.git auto_avsr_official
+
+# 2) 拷 spm（本仓库不附带；config 里写死的是 AutoAVSR_Replication/spm/unigram）
+cp -r /public2/yijun-qian/auto_avsr_official/spm \
+      /public2/yijun-qian/AutoAVSR_Replication/spm
+
+# 3) 拷 babble 噪声
+mkdir -p /public2/yijun-qian/AutoAVSR_Replication/datamodule
+cp /public2/yijun-qian/auto_avsr_official/datamodule/babble_noise.wav \
+   /public2/yijun-qian/AutoAVSR_Replication/datamodule/
+
+# 4) 确认（应该看到 unigram5000.model / unigram5000_units.txt，以及 15 MB 的 wav）
+ls -lh /public2/yijun-qian/AutoAVSR_Replication/spm/unigram/
+ls -lh /public2/yijun-qian/AutoAVSR_Replication/datamodule/
+```
+
+> ‼️ 别和本仓库的 `autoavsr/` 包混淆：`autoavsr/` 是我们自己实现的模型/数据代码，
+> `auto_avsr_official/`（上面 clone 的）是**官方参考实现**，只用来拷词表和噪声。
+> 官方仓库里的 `datamodule/`、`train.py` 我们不用（T1 用官方 ckpt 时才需要它）。
+>
+> 服务器不能上 GitHub 时：本地下载
+> `https://codeload.github.com/mpc001/auto_avsr/zip/refs/heads/main`
+> 再 `scp` 上去解压，拷同样两个路径即可。
+
+> 没有 `babble_noise.wav` 也能训练（`AddNoise` 会警告并跳过加噪），但表 5 复现需要它。
+> `spm/` 则必须有：训练时要把 CSV 里的 token id 还原成文本算 WER。
+
+⚠️ label 必须在 `<data_root>/labels/`。如果实测不在这个位置，改 config 里的 `label_dir`，
+或直接覆盖：
+`--cfg-options train_dataloader.dataset.ann_file=/绝对路径/xxx.csv val_dataloader.dataset.ann_file=... test_dataloader.dataset.ann_file=...`
 
 ### 4.2 23 h 子集（T2）
 
-方式 A（指南 §3.4，省 1–2 天）：先按时长筛片段，只预处理这 23 h：
+全量 label 已有，直接用 `limit_length.py` 过滤出 ≤4 s 的片段：
 
 ```bash
-python tools/filter_by_duration.py --src /data/raw/LRS3 --dst /data/raw23 \
-    --max-sec 4.0 --max-hours 23 --workers 16
-# 然后用 v1.0.0 的 preprocess 处理 /data/raw23（--seg-duration 16 --groups 4）
-# 产出的 lrs3_train_transcript_lengths_seg16s.csv 直接就是 23 h
+python tools/limit_length.py \
+    --labels-dir /public/dataset/LRS3_preprocessed/labels --max-length 100
+# → /public/dataset/LRS3_preprocessed/labels/lrs3_train_transcript_lengths_seg16s_0to100.csv
 ```
 
-方式 B（官方原意）：全量预处理后用 `limit_length.py` 过滤：
+再体检一次（token 还原正确性 + 文件存在性）：
 
 ```bash
-python tools/limit_length.py --labels-dir /data/prep/labels --max-length 100
-# → lrs3_train_transcript_lengths_seg16s_0to100.csv（默认配置就用这个文件名）
+python tools/check_labels.py \
+    --ann-file /public/dataset/LRS3_preprocessed/labels/lrs3_train_transcript_lengths_seg16s_0to100.csv \
+    --data-root /public/dataset/LRS3_preprocessed --check-files \
+    --tokenizer '{"type":"SentencePiece","model_path":"/public2/yijun-qian/AutoAVSR_Replication/spm/unigram/unigram5000.model","units_path":"/public2/yijun-qian/AutoAVSR_Replication/spm/unigram/unigram5000_units.txt"}'
 ```
 
-先体检 label：
-
-```bash
-python tools/check_labels.py --ann-file /data/prep/labels/lrs3_train_transcript_lengths_seg16s_0to100.csv \
-    --data-root /data/prep --check-files \
-    --tokenizer '{"type":"SentencePiece","model_path":"spm/unigram/unigram5000.model","units_path":"spm/unigram/unigram5000_units.txt"}'
-```
+（如果要重新预处理或做 23 h 子集的"先筛后处理"，见指南 §3.2–§3.4；本机已经预处理完。）
 
 ### 4.3 训练
 
-```bash
-# 23 h VSR（单卡 4090，max_frames=1200 起步；显存够再调 1600/1800）
-python tools/train.py configs/vsr/vsr_lrs3_23h.py --work-dir work_dirs/vsr_23h
+先做一次「不开始长跑」的自检（读一批真实数据 → 前向 + 反向 → 打印 loss / 峰值显存 / 耗时）：
 
-# 23 h ASR
-python tools/train.py configs/asr/asr_lrs3_23h.py --work-dir work_dirs/asr_23h
+```bash
+cd /public2/yijun-qian/AutoAVSR_Replication
+python tools/check_train.py configs/vsr/vsr_lrs3_23h.py
+# 期望最后一行: ✅ 数据 / 模型 / loss / 显存 都正常，可以开始训练
 ```
 
-训练结束会自动把最后 10 个 epoch 平均成 `model_avg_10.pth`（对应官方 `ensemble()`，
-但不再因为 `--max-epochs < 10` 而崩）。
+再正式训练：
+
+```bash
+python tools/train.py configs/vsr/vsr_lrs3_23h.py   # → work_dirs/vsr_lrs3_23h
+python tools/train.py configs/asr/asr_lrs3_23h.py   # → work_dirs/asr_lrs3_23h
+```
+
+`--work-dir` 可覆盖 config 里的默认值。训练结束自动把最后 10 个 epoch 平均成
+`model_avg_10.pth`（对应官方 `ensemble()`，但 `--max-epochs < 10` 也不会崩）。
 
 ### 4.4 评测
 
 ```bash
 python tools/test.py configs/vsr/vsr_lrs3_23h.py \
-    --checkpoint work_dirs/vsr_23h/model_avg_10.pth \
-    --dump-file work_dirs/vsr_23h/pred_test.tsv
+    --checkpoint /public2/yijun-qian/AutoAVSR_Replication/work_dirs/vsr_lrs3_23h/model_avg_10.pth \
+    --dump-file /public2/yijun-qian/AutoAVSR_Replication/work_dirs/vsr_lrs3_23h/pred_test.tsv
 
-# 表 5 的 babble 列：用专门的噪声配置，改文件里的 noise_snr 即可
-#   （AVSR: configs/avsr/avsr_lrs3_noise.py；A 基线: configs/asr/asr_lrs3_23h.py，
-#    评测试把 test pipeline 里 AddNoise 的 snr_target 改掉）
+# 表 5 的 babble 列：用专门配置，改文件里的 noise_snr
 python tools/test.py configs/avsr/avsr_lrs3_noise.py \
-    --checkpoint work_dirs/avsr/model_avg_10.pth
+    --checkpoint /public2/yijun-qian/AutoAVSR_Replication/work_dirs/avsr_lrs3/model_avg_10.pth
 ```
 
-> 也可以用 `--cfg-options` 直接改 pipeline 里的噪声档位，但要数对下标：
-> AVSR 的 AddNoise 在 `test_dataloader.dataset.pipeline.7`，ASR 在 `.1`：
-> `--cfg-options test_dataloader.dataset.pipeline.7.snr_target=-7.5`。
+> 也可以 `--cfg-options` 改噪声档位，注意下标：AVSR 的 AddNoise 在
+> `test_dataloader.dataset.pipeline.7`，ASR 在 `.1`。
 
-`wer` 只在日志里（`test/wer`），逐句对照看 `--dump-file` 的 tsv。
+`wer` 在日志里（`test/wer`），逐句对照看 `--dump-file` 的 tsv。
 
 ### 4.5 单条推理
 
 ```bash
 python tools/demo.py configs/vsr/vsr_lrs3_23h.py \
-    --checkpoint work_dirs/vsr_23h/model_avg_10.pth \
-    --video /data/prep/lrs3/lrs3_video_seg16s/xxx/yyy.mp4
+    --checkpoint /public2/yijun-qian/AutoAVSR_Replication/work_dirs/vsr_lrs3_23h/model_avg_10.pth \
+    --video /public/dataset/LRS3_preprocessed/lrs3/lrs3_video_seg16s/<talk>/<clip>.mp4
 ```
 
 输入必须是**已裁嘴的 96×96 片段**（本仓库不做人脸检测/对齐，那部分走官方
 `preparation/`；原始视频请先裁嘴）。
+
+### 4.6 后台长跑：本地关机 / 关掉软件也不中断
+
+训练进程在**服务器**上，本地关机不影响它；前提是它没有挂在你当前的 SSH/终端会话上
+（SSH 断开时子进程会收到 SIGHUP 被杀）。三选一：
+
+**A. tmux（最省事，推荐）**
+
+```bash
+ssh <你的账号>@<服务器>
+cd /public2/yijun-qian/AutoAVSR_Replication
+tmux new -s avsr
+python -u tools/train.py configs/vsr/vsr_lrs3_23h.py 2>&1 | tee -a logs/vsr_23h.log
+# 断开：Ctrl-B 然后按 D；下次回来：tmux attach -t avsr
+```
+
+**B. 一行脚本（自动 tmux；没 tmux 就 setsid+nohup）**
+
+```bash
+cd /public2/yijun-qian/AutoAVSR_Replication
+bash tools/run_bg.sh configs/vsr/vsr_lrs3_23h.py vsr_23h
+# 日志: logs/vsr_23h_<时间>.log
+# 看输出: tmux attach -t avsr_vsr_23h（断开 Ctrl-B 再按 D）
+```
+
+**C. 纯 nohup（没有 tmux 时）**
+
+```bash
+cd /public2/yijun-qian/AutoAVSR_Replication
+mkdir -p logs
+nohup python -u tools/train.py configs/vsr/vsr_lrs3_23h.py \
+    > logs/vsr_23h.log 2>&1 < /dev/null &
+echo $! > logs/vsr_23h.pid
+```
+
+有 Slurm 的集群直接用 `srun` / `sbatch`（`--gres=gpu:1`）更稳；我们的代码**不依赖**
+`SLURM_JOB_ID`（官方 main 才需要）。
+
+**断了怎么续**：`CheckpointHook(save_last=True)` 每 epoch 会更新
+`<work_dir>/last_checkpoint`，所以：
+
+```bash
+python -u tools/train.py configs/vsr/vsr_lrs3_23h.py --resume
+# 或指定 ckpt：--resume /public2/yijun-qian/AutoAVSR_Replication/work_dirs/vsr_lrs3_23h/epoch_30.pth
+# 只加载权重、不恢复 optimizer/epoch：--load-from <ckpt>
+```
+
+注意：
+- `--resume` 要求 `--work-dir`（或 config 里的 `work_dir`）指向上次那次；
+- `max_epochs` 保持一致，否则 LR 曲线会按新的总步数重算；
+- resume 会新开一个 timestamp 日志目录，TensorBoard 里是新 run（从上次 epoch 继续）。
+
+**看状态**
+
+```bash
+tmux ls                     # 有哪些会话
+tail -f logs/vsr_23h_*.log  # 实时日志
+nvidia-smi                  # 显存/占用
+ps -ef | grep "tools/train.py" | grep -v grep
+```
+
+TensorBoard 也可以放后台：
+`tmux new -d -s tb "tensorboard --logdir /public2/yijun-qian/AutoAVSR_Replication/work_dirs --port 6006 --bind_all"`。
+
+⚠️ 别把训练直接挂在这个软件/IDE 的终端里跑；也别在同一个 `work_dir` 里同时起两个进程
+（会互相覆盖 ckpt 和 `last_checkpoint`）。
 
 ---
 
@@ -215,7 +341,7 @@ python tools/demo.py configs/vsr/vsr_lrs3_23h.py \
 
 ```bash
 # 服务器上（--bind_all 便于非本机访问；只开 SSH 也行，见下）
-tensorboard --logdir work_dirs --port 6006 --bind_all
+tensorboard --logdir /public2/yijun-qian/AutoAVSR_Replication/work_dirs --port 6006 --bind_all
 ```
 
 本地浏览器打开 `http://<server>:6006`；如果服务器只开放了 SSH，就做端口转发：
@@ -252,8 +378,8 @@ ssh -L 6006:localhost:6006 user@server
 
 ```bash
 python tools/test.py configs/vsr/vsr_lrs3_23h.py \
-    --checkpoint work_dirs/vsr_23h/model_avg_10.pth \
-    --tensorboard-dir work_dirs/vsr_23h/20261202_124433/vis_data
+    --checkpoint /public2/yijun-qian/AutoAVSR_Replication/work_dirs/vsr_lrs3_23h/model_avg_10.pth \
+    --tensorboard-dir /public2/yijun-qian/AutoAVSR_Replication/work_dirs/vsr_lrs3_23h/20261203_101500/vis_data
 ```
 
 `test/wer` 会写在 `step = train_cfg.max_epochs`（训练末尾）。
@@ -265,8 +391,8 @@ python tools/test.py configs/vsr/vsr_lrs3_23h.py \
 ### 5.4 不开网页也能查日志
 
 ```bash
-python tools/inspect_tensorboard.py work_dirs            # 所有 run 的所有曲线
-python tools/inspect_tensorboard.py work_dirs --tag loss # 只看含 "loss" 的
+python tools/inspect_tensorboard.py /public2/yijun-qian/AutoAVSR_Replication/work_dirs   # 所有 run
+python tools/inspect_tensorboard.py /public2/yijun-qian/AutoAVSR_Replication/work_dirs --tag loss
 ```
 
 输出每个 run 的 tag、点数、最后一个值——ssh 到服务器上快速确认"训练有没有在跑、
@@ -285,6 +411,9 @@ loss 有没有降"很方便。
 
 | 配置 | 含义 | 官方对应 |
 |---|---|---|
+| `train/val/test_dataloader.dataset.data_root` | 预处理数据根目录 | `/public/dataset/LRS3_preprocessed` |
+| `...dataset.ann_file` | label 文件（相对 data_root） | `labels/lrs3_train_transcript_lengths_seg16s[_0to100].csv` |
+| `work_dir` | 输出目录（ckpt / TB / log） | `/public2/yijun-qian/AutoAVSR_Replication/work_dirs/<exp>` |
 | `train_dataloader.batch_sampler.max_frames` | 一个 batch 的总帧数 | `--max-frames`（1600 / v1 1800） |
 | `optim_wrapper.optimizer.lr` | 峰值学习率 | 23 h 用 2e-4，438 h 用 1e-3 |
 | `optim_wrapper.optimizer.weight_decay` | 0.03（代码口径） | 官方 main 代码 0.03 / README 0.05 |
@@ -363,6 +492,10 @@ optim_wrapper = dict(type='AmpOptimWrapper', loss_scale='dynamic',
 | `weight is not in the model` | 配置的层数/维度/vocab_size 与训练时不一致；或误用了官方 ckpt |
 | 训练很慢、GPU 利用率低 | `num_workers` 从 10 调到 16–32（放本地 NVMe），或减小时长排序的 bucket 抖动 |
 | `LossMetric` 没输出 | 检查 `val_dataloader` 是否指到存在的 csv；`val_cfg=dict()` 是否被删 |
+| 本地电脑关掉，训练会停吗 | 不会——只要进程跑在服务器的 tmux/nohup/Slurm 里（见 §4.6）；直接 SSH 前台跑、或者挂在本软件的终端里才会被 SIGHUP 杀掉 |
+| `--resume` 报 `UnpicklingError: Weights only load failed` | 已内建 `enable_legacy_torch_load()`；确认用的是 `tools/train.py` 入口（它会自动降级 `torch.load`） |
+| `[resume] 找不到 last_checkpoint` | `--work-dir` 没指向上次训练目录；用 `--resume <epoch_x.pth>` 显式指定 |
+| `check_paths` 报几条不存在 | 看"状态"列：`AUTO`（work_dir）忽略；`TODO` 按说明做（拷 spm / 生成 0to100 / 拷噪声）；`MISSING`（data_root、ann_file）才是硬错误 |
 
 ---
 
@@ -388,3 +521,8 @@ optim_wrapper = dict(type='AmpOptimWrapper', loss_scale='dynamic',
   + `val/*` + `test/wer/test/num_utts`）；`test/wer` 通过 `--tensorboard-dir` 写入
   训练那次 run 的 `vis_data`。另外实测 `tensorboard --logdir work_dirs` 启动后
   `/data/runs` 能列出该 run（HTTP 200）。
+- **断点续训已验证**：smoke 跑完 2 epoch 后 `last_checkpoint` 指向 `epoch_2.pth`，
+  `--resume --cfg-options train_cfg.max_epochs=4` 从 `epoch=2 / iter=8` 继续跑完 3、4。
+- **训练前自检工具**：`tools/check_train.py` 在 dummy 数据和真实配置上都能跑通
+  （读一个 batch → loss 有限 → 反向 → 打印峰值显存），失败时会停在具体阶段
+  （dataset / model / data / loss），便于逐条排查。

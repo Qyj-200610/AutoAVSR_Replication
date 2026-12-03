@@ -8,6 +8,31 @@ from typing import Tuple
 
 import torch
 
+_PATCHED = False
+
+
+def enable_legacy_torch_load() -> None:
+    """把 ``torch.load`` 的默认值降级成 ``weights_only=False``。
+
+    ``Runner.resume()`` / ``load_checkpoint()`` 内部调用 ``torch.load`` 时没有传
+    ``weights_only``，在 torch>=2.6 上会因 ``HistoryBuffer`` 抛
+    ``UnpicklingError``。训练入口调用本函数一次即可。
+
+    ⚠️ 副作用是全局的：之后 ``torch.load`` 可以反序列化 pickle。只对**自己训练
+    出来的 ckpt** 启用；不要用它加载来源不明的权重。
+    """
+    global _PATCHED
+    if _PATCHED:
+        return
+    original_load = torch.load
+
+    def _load(*args, **kwargs):
+        kwargs.setdefault('weights_only', False)
+        return original_load(*args, **kwargs)
+
+    torch.load = _load
+    _PATCHED = True
+
 
 def load_state_dict(path: str) -> dict:
     checkpoint = torch.load(path, map_location='cpu', weights_only=False)

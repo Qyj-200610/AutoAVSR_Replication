@@ -17,4 +17,5 @@ _base_ = [
 
 train_dataloader = dict(batch_sampler=dict(max_frames=1200))
 
-work_dir = 'work_dirs/avsr_lrs3'
+# ---- 服务器路径（按实际部署填）----
+work_dir = '/public2/yijun-qian/AutoAVSR_Replication/work_dirs/avsr_lrs3'

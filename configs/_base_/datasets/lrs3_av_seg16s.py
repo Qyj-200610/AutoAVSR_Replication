@@ -1,16 +1,17 @@
 # LRS3 音视频（AVSR）数据管线：视频与音频成对读取并对齐到 25 fps。
-data_root = 'data/prep'
+# ---- 服务器路径（按实际部署填；换机器时改这里，或用 --cfg-options 覆盖）----
+data_root = '/public/dataset/LRS3_preprocessed'
 label_dir = 'labels'
 train_ann = f'{label_dir}/lrs3_train_transcript_lengths_seg16s.csv'
 test_ann = f'{label_dir}/lrs3_test_transcript_lengths_seg16s.csv'
 
-spm_dir = 'spm/unigram'
+spm_dir = '/public2/yijun-qian/AutoAVSR_Replication/spm/unigram'
 data_tokenizer = dict(
     type='SentencePiece',
     model_path=f'{spm_dir}/unigram5000.model',
     units_path=f'{spm_dir}/unigram5000_units.txt')
 
-noise_path = 'datamodule/babble_noise.wav'
+noise_path = '/public2/yijun-qian/AutoAVSR_Replication/datamodule/babble_noise.wav'
 
 train_pipeline = [
     dict(type='LoadVideo'),

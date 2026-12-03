@@ -3,6 +3,10 @@
 
 例：
     python tools/train.py configs/vsr/vsr_lrs3_23h.py --work-dir work_dirs/vsr_23h
+
+断点续训（服务器长时间任务被中断后）：
+    python tools/train.py configs/vsr/vsr_lrs3_23h.py --resume
+    python tools/train.py configs/vsr/vsr_lrs3_23h.py --resume work_dirs/vsr_23h/epoch_30.pth
 """
 import argparse
 import os
@@ -18,6 +22,10 @@ from mmengine.config import Config, DictAction
 from mmengine.runner import Runner
 
 from autoavsr.engine.schedules import compute_steps_per_epoch, resolve_epoch_schedule
+from autoavsr.utils.checkpoint import enable_legacy_torch_load
+
+# torch>=2.6 的 weights_only=True 会让 Runner.resume() 无法加载 mmengine ckpt
+enable_legacy_torch_load()
 
 
 def parse_args():
@@ -25,6 +33,12 @@ def parse_args():
     parser.add_argument('config', help='配置文件路径')
     parser.add_argument('--work-dir', help='覆盖配置里的 work_dir')
     parser.add_argument('--seed', type=int, default=None)
+    parser.add_argument(
+        '--resume', nargs='?', const=True, default=None,
+        help='断点续训：不带值 = 从 <work_dir>/last_checkpoint 恢复；'
+             '也可给一个 .pth 路径。恢复 optimizer / epoch / 随机状态。')
+    parser.add_argument('--load-from', default=None,
+                        help='只加载模型权重（不恢复 optimizer/epoch），用于微调')
     parser.add_argument(
         '--cfg-options', nargs='+', action=DictAction,
         help='覆盖配置项，如 --cfg-options train_cfg.max_epochs=10')
@@ -45,6 +59,28 @@ def main():
 
     if args.seed is not None:
         cfg.randomness['seed'] = args.seed
+
+    # ---- 断点续训 / 只加载权重
+    if args.load_from is not None:
+        cfg.load_from = args.load_from
+        cfg.resume = False
+        print(f'[load-from] 只加载权重: {args.load_from}')
+    if args.resume is not None:
+        cfg.resume = args.resume if isinstance(args.resume, str) else True
+        if cfg.resume is True:
+            last_marker = osp.join(cfg.work_dir, 'last_checkpoint')
+            if not osp.isfile(last_marker):
+                raise SystemExit(
+                    f'[resume] 找不到 {last_marker}。\n'
+                    f'请确认 --work-dir 指向上次训练目录（当前是 {cfg.work_dir}），'
+                    '或用 --resume <某个 epoch_*.pth> 显式指定。')
+            with open(last_marker, 'r', encoding='utf8') as handle:
+                target = handle.read().strip()
+            print(f'[resume] 从 last_checkpoint 继续: {target}')
+        else:
+            print(f'[resume] 从指定 ckpt 继续: {cfg.resume}')
+        print('[resume] 会新开一个 timestamp 日志目录（TensorBoard 里是新 run，'
+              'epoch 从上次继续）；max_epochs 保持与上次一致，否则 LR 曲线会重算。')
 
     # 把 epoch 标度的 lr schedule 换算成 iteration 标度
     if cfg.get('auto_iter_schedule', True):

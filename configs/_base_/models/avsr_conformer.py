@@ -1,6 +1,7 @@
 # AVSR（audiovisual）模型：视觉/音频各一套 Conformer（官方 lightning_av.py 结构），
 # 两个 768 维输出 concat 成 1536 → MLP(8192, BatchNorm) → 768。
-model_spm_dir = 'spm/unigram'
+# ---- 服务器路径（按实际部署填）----
+model_spm_dir = '/public2/yijun-qian/AutoAVSR_Replication/spm/unigram'
 model_tokenizer = dict(
     type='SentencePiece',
     model_path=f'{model_spm_dir}/unigram5000.model',

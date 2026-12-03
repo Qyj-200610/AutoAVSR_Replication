@@ -16,16 +16,17 @@ test_dataloader = dict(
             dict(type='Grayscale'),
             dict(type='Normalize', mean=0.421, std=0.165),
             dict(type='AddNoise',
-                 noise_path='datamodule/babble_noise.wav',
+                 noise_path='/public2/yijun-qian/AutoAVSR_Replication/datamodule/babble_noise.wav',
                  snr_target=noise_snr),
             dict(type='LayerNorm', key='audio'),
             dict(type='PackInputs',
                  tokenizer=dict(
                      type='SentencePiece',
-                     model_path='spm/unigram/unigram5000.model',
-                     units_path='spm/unigram/unigram5000_units.txt'),
+                     model_path='/public2/yijun-qian/AutoAVSR_Replication/spm/unigram/unigram5000.model',
+                     units_path='/public2/yijun-qian/AutoAVSR_Replication/spm/unigram/unigram5000_units.txt'),
                  with_text=True,
                  modality='audiovisual'),
         ]))
 
-work_dir = 'work_dirs/avsr_lrs3_noise'
+# ---- 服务器路径（按实际部署填）----
+work_dir = '/public2/yijun-qian/AutoAVSR_Replication/work_dirs/avsr_lrs3_noise'

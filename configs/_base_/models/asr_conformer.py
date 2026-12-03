@@ -1,6 +1,7 @@
 # ASR（audio-only）模型：1D-ResNet18 → 512 → Linear(512→768)
 #   → 12x Conformer → Transformer decoder(6) + CTC，参数量 ≈ 243 M。
-model_spm_dir = 'spm/unigram'
+# ---- 服务器路径（按实际部署填）----
+model_spm_dir = '/public2/yijun-qian/AutoAVSR_Replication/spm/unigram'
 model_tokenizer = dict(
     type='SentencePiece',
     model_path=f'{model_spm_dir}/unigram5000.model',

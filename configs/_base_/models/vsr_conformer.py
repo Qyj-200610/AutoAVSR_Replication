@@ -1,7 +1,8 @@
 # VSR（visual-only）模型：3D-ResNet18 → 512 → Linear(512→768)
 #   → 12x Conformer(768, ffn 3072, heads 12, conv k31) → Transformer decoder(6) + CTC
 # 参数量 ≈ 250 M（论文 §3.3）。
-model_spm_dir = 'spm/unigram'
+# ---- 服务器路径（按实际部署填）----
+model_spm_dir = '/public2/yijun-qian/AutoAVSR_Replication/spm/unigram'
 model_tokenizer = dict(
     type='SentencePiece',
     model_path=f'{model_spm_dir}/unigram5000.model',
