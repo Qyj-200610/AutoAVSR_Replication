@@ -27,6 +27,11 @@ class BaseTokenizer:
     def eos_id(self) -> int:
         return len(self.token_list) - 1
 
+    @property
+    def unk_id(self):
+        """未知 token 的 id（没有则返回 None）。"""
+        return None
+
     def encode(self, text: str) -> List[int]:
         raise NotImplementedError
 
@@ -63,6 +68,10 @@ class SentencePieceTokenizer(BaseTokenizer):
     def encode(self, text: str) -> List[int]:
         pieces = self.spm.EncodeAsPieces(text)
         return [int(self.hashmap.get(p, self.hashmap[self.unk_piece])) for p in pieces]
+
+    @property
+    def unk_id(self):
+        return int(self.hashmap[self.unk_piece])
 
     def decode(self, ids: List[int]) -> str:
         text = ''.join(

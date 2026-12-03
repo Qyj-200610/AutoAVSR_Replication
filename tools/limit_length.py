@@ -20,13 +20,17 @@ def main():
     parser.add_argument('--seg-duration', type=int, default=16)
     parser.add_argument('--max-length', type=int, default=100,
                         help='最大帧数，100 帧 = 4 s @25 fps')
+    parser.add_argument('--out-csv', default=None,
+                        help='输出文件（默认写到 labels-dir 下；数据集只读时指定可写目录）')
     args = parser.parse_args()
 
     src = osp.join(args.labels_dir,
                    f'{args.dataset}_{args.subset}_transcript_lengths_seg{args.seg_duration}s.csv')
-    dst = osp.join(args.labels_dir,
-                   f'{args.dataset}_{args.subset}_transcript_lengths_seg{args.seg_duration}s'
-                   f'_0to{args.max_length}.csv')
+    dst = args.out_csv or osp.join(
+        args.labels_dir,
+        f'{args.dataset}_{args.subset}_transcript_lengths_seg{args.seg_duration}s'
+        f'_0to{args.max_length}.csv')
+    os.makedirs(osp.dirname(osp.abspath(dst)), exist_ok=True)
     if not osp.isfile(src):
         raise SystemExit(f'找不到 {src}')
 

@@ -6,7 +6,9 @@ model_tokenizer = dict(
     type='SentencePiece',
     model_path=f'{model_spm_dir}/unigram5000.model',
     units_path=f'{model_spm_dir}/unigram5000_units.txt')
-model_vocab_size = 5002
+# 官方 unigram5000_units.txt 实际是 5047 个 piece（id 1..5047），
+# token_list = blank + 5047 + eos，所以是 5049（eos=5048）
+model_vocab_size = 5049
 
 model = dict(
     type='AutoAVSR',

@@ -4,7 +4,7 @@ data_root = '/public/dataset/LRS3_preprocessed'
 # label 放在**仓库内**的可写目录（数据集只读；原始 label 的词表与 spm 不匹配，
 # 用 tools/build_labels_from_text.py 重建到这里，见 README §4.2.1）。
 # 如果你的 label 在 dataset 里且词表正确，把 label_root 改成 '<data_root>/labels'。
-label_root = '/public2/yijun-qian/AutoAVSR_Replication/data/labels'
+label_root = '/public/dataset/LRS3_preprocessed/labels'
 train_ann = f'{label_root}/lrs3_train_transcript_lengths_seg16s.csv'
 test_ann = f'{label_root}/lrs3_test_transcript_lengths_seg16s.csv'
 

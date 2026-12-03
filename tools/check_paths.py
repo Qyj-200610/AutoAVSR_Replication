@@ -80,9 +80,9 @@ def classify(name: str, path: str):
     if exists:
         return 'OK', ''
     if path.endswith('_0to100.csv'):
-        return 'TODO', '先跑 build_labels_from_text.py --max-frames 100 生成 23 h 子集'
+        return 'TODO', '先跑 tools/limit_length.py --max-length 100（ids 已兼容，只需筛帧）'
     if '/data/labels/' in path.replace('\\', '/'):
-        return 'TODO', '先跑 tools/build_labels_from_text.py 重建 label（见 README §4.2.1）'
+        return 'TODO', '把筛选/转换后的 csv 放到这个目录（见 README §4.2）'
     if '/spm/' in path:
         return 'TODO', '从官方仓库拷 spm/unigram/ 到仓库根目录'
     if 'noise' in name:
