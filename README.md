@@ -6,6 +6,8 @@
 
 > **命令速查（可直接复制）**：[`docs/命令大纲.md`](docs/命令大纲.md)
 >
+> **项目总结（含 23 h 实跑结果与后续计划）**：[`docs/项目总结.md`](docs/项目总结.md)
+>
 > T1（用官方 ckpt 复现 20.3 / 0.93）请继续用官方 `auto_avsr` 仓库：本仓库的
 > `state_dict` key 与官方不同，权重不互通（见下文「与官方的差异」）。
 
@@ -316,70 +318,80 @@ python tools/demo.py configs/vsr/vsr_lrs3_23h.py \
 输入必须是**已裁嘴的 96×96 片段**（本仓库不做人脸检测/对齐，那部分走官方
 `preparation/`；原始视频请先裁嘴）。
 
-### 4.6 后台长跑：本地关机 / 关掉软件也不中断
+### 4.6 用 tmux 跑训练：关掉本地电脑也不中断
 
-训练进程在**服务器**上，本地关机不影响它；前提是它没有挂在你当前的 SSH/终端会话上
-（SSH 断开时子进程会收到 SIGHUP 被杀）。三选一：
+训练进程跑在**服务器的 tmux 会话**里，本地关机 / 断 SSH / 关掉这个软件都不影响；
+只有服务器重启或你手动 kill 才会停。
 
-**A. tmux（最省事，推荐）**
+**A. 新建会话并开始训练（推荐）**
 
 ```bash
 ssh <你的账号>@<服务器>
 cd /public2/yijun-qian/AutoAVSR_Replication
+
 tmux new -s avsr
-python -u tools/train.py configs/vsr/vsr_lrs3_23h.py 2>&1 | tee -a logs/vsr_23h.log
-# 断开：Ctrl-B 然后按 D；下次回来：tmux attach -t avsr
+# 进入 tmux 后执行（-u 关掉 Python 输出缓冲；日志同时落盘）：
+python -u tools/train.py configs/vsr/vsr_lrs3_23h.py \
+    2>&1 | tee -a /public2/yijun-qian/AutoAVSR_Replication/logs/vsr_23h.log
+
+# 断开：Ctrl-B 松开，再按 D（detach）。现在可以关电脑。
 ```
 
-**B. 一行脚本（自动 tmux；没 tmux 就 setsid+nohup）**
+**B. 回来看进度 / 停止**
 
 ```bash
-cd /public2/yijun-qian/AutoAVSR_Replication
+tmux ls                                   # 有哪些会话
+tmux attach -t avsr                       # 回到会话（再断开还是 Ctrl-B 然后 D）
+tail -f /public2/yijun-qian/AutoAVSR_Replication/logs/vsr_23h.log
+tmux capture-pane -pt avsr | tail -50     # 不 attach 也能看最后 50 行
+
+# 停止：attach 进会话按 Ctrl-C，然后
+tmux kill-session -t avsr
+# 或者直接杀进程（不 attach）
+pkill -f "tools/train.py configs/vsr/vsr_lrs3_23h.py"
+```
+
+**C. 从本地一条命令起会话（不进入交互）**
+
+```powershell
+# 本地 Windows PowerShell
+ssh <你的账号>@<服务器> "tmux new-session -d -s avsr 'cd /public2/yijun-qian/AutoAVSR_Replication && python -u tools/train.py configs/vsr/vsr_lrs3_23h.py 2>&1 | tee -a /public2/yijun-qian/AutoAVSR_Replication/logs/vsr_23h.log'"
+```
+
+**D. 备选：脚本 / nohup**
+
+```bash
+# 封装脚本：有 tmux 就用 tmux，没有就 setsid+nohup（会话名 avsr_vsr_23h）
 bash tools/run_bg.sh configs/vsr/vsr_lrs3_23h.py vsr_23h
-# 日志: logs/vsr_23h_<时间>.log
-# 看输出: tmux attach -t avsr_vsr_23h（断开 Ctrl-B 再按 D）
-```
 
-**C. 纯 nohup（没有 tmux 时）**
-
-```bash
-cd /public2/yijun-qian/AutoAVSR_Replication
-mkdir -p logs
+# 纯 nohup
 nohup python -u tools/train.py configs/vsr/vsr_lrs3_23h.py \
-    > logs/vsr_23h.log 2>&1 < /dev/null &
-echo $! > logs/vsr_23h.pid
+    > /public2/yijun-qian/AutoAVSR_Replication/logs/vsr_23h.log 2>&1 < /dev/null &
 ```
 
-有 Slurm 的集群直接用 `srun` / `sbatch`（`--gres=gpu:1`）更稳；我们的代码**不依赖**
+有 Slurm 的集群用 `srun` / `sbatch`（`--gres=gpu:1`）更稳；我们的代码**不依赖**
 `SLURM_JOB_ID`（官方 main 才需要）。
 
-**断了怎么续**：`CheckpointHook(save_last=True)` 每 epoch 会更新
-`<work_dir>/last_checkpoint`，所以：
+**断了怎么续**：`CheckpointHook(save_last=True)` 每 epoch 更新
+`work_dir/vsr_lrs3_23h/last_checkpoint`，所以：
 
 ```bash
+cd /public2/yijun-qian/AutoAVSR_Replication
 python -u tools/train.py configs/vsr/vsr_lrs3_23h.py --resume
-# 或指定 ckpt：--resume /public2/yijun-qian/AutoAVSR_Replication/work_dirs/vsr_lrs3_23h/epoch_30.pth
-# 只加载权重、不恢复 optimizer/epoch：--load-from <ckpt>
+# 或指定 ckpt：
+python -u tools/train.py configs/vsr/vsr_lrs3_23h.py \
+    --resume /public2/yijun-qian/AutoAVSR_Replication/work_dirs/vsr_lrs3_23h/epoch_30.pth
+# 只加载权重、不恢复 optimizer/epoch：
+python -u tools/train.py configs/vsr/vsr_lrs3_23h.py \
+    --load-from /public2/yijun-qian/AutoAVSR_Replication/work_dirs/vsr_lrs3_23h/model_avg_10.pth
 ```
 
 注意：
-- `--resume` 要求 `--work-dir`（或 config 里的 `work_dir`）指向上次那次；
+- `--resume` 用 config 里的 `work_dir` 找 `last_checkpoint`，换机器时先改 `work_dir`；
 - `max_epochs` 保持一致，否则 LR 曲线会按新的总步数重算；
 - resume 会新开一个 timestamp 日志目录，TensorBoard 里是新 run（从上次 epoch 继续）。
 
-**看状态**
-
-```bash
-tmux ls                     # 有哪些会话
-tail -f logs/vsr_23h_*.log  # 实时日志
-nvidia-smi                  # 显存/占用
-ps -ef | grep "tools/train.py" | grep -v grep
-```
-
-TensorBoard 也可以放后台：
-`tmux new -d -s tb "tensorboard --logdir /public2/yijun-qian/AutoAVSR_Replication/work_dirs --port 6006 --bind_all"`。
-
-⚠️ 别把训练直接挂在这个软件/IDE 的终端里跑；也别在同一个 `work_dir` 里同时起两个进程
+⚠️ 别把训练挂在这个软件/IDE 的终端里跑；也别在同一个 `work_dir` 里同时起两个进程
 （会互相覆盖 ckpt 和 `last_checkpoint`）。
 
 ---
@@ -389,6 +401,11 @@ TensorBoard 也可以放后台：
 训练/验证/测试曲线会**自动**写进 TensorBoard（同时留一份 json 在 `vis_data`），
 不需要改任何训练代码——mmengine 的 `LoggerHook` 本来就会把 scalars 转发给
 `runner.visualizer`，本仓库只是把 `TensorboardVisBackend` 注册进配置。
+
+> **已有实跑结果**：23 h 子集的曲线已归档在仓库根 `vis_data/`，可直接
+> `tensorboard --logdir /public2/yijun-qian/AutoAVSR_Replication/vis_data` 打开；
+> 数字、结论与后续计划见 [`docs/项目总结.md`](docs/项目总结.md)，
+> 截图见 `shotcut/decoder_accuracy.png`。
 
 ### 5.1 启动
 
@@ -558,7 +575,7 @@ optim_wrapper = dict(type='AmpOptimWrapper', loss_scale='dynamic',
 
 ## 10. 已验证
 
-- `pytest tests/test_smoke.py`：18 passed（CPU，~4 s）。
+- `pytest tests/test_smoke.py`：19 passed（CPU，~4 s）。
 - `make_dummy_data` → `train`（VSR 2 epoch / ASR 40 epoch）→ `test`（beam 解码 + WER）
   → `demo`（单条）全链路在 Windows + CPU、torch 2.11 + mmengine 0.10.7 跑通；
   ASR smoke 训练 loss 22→7、`decoder_acc` 0.93、训练集 WER 46%。
@@ -571,8 +588,13 @@ optim_wrapper = dict(type='AmpOptimWrapper', loss_scale='dynamic',
   | AVSR | 11.2 M | 340.9 M（两套） | 64.4 M | **443.9 M** | — |
 
   差 0.1–0.2 M，属于实现细节（位置编码 buffer、CTC 层 bias 等）。
-- 真实 LRS3 的数字需要你在服务器上跑；代码里没有硬编码路径，`data_root`/`ann_file`
-  全部走配置。
+- **23 h 子集实跑**（2026-12-03，RTX 4090）：26.86 h / 40,343 段，`max_frames=1200`，
+  75 epoch / 155,092 iter，**约 11.0 h**，峰值显存 **12,060 MB**。
+  训练 loss 94.2→37.8（epoch 均值），CTC 54.6→6.23，教师强制 acc 0.115→0.477（末条 0.5425）；
+  验证 loss 49.78→**44.59（最佳 ep32）**后回升到 46.88，验证 acc 最佳 **0.2998（ep27）**→0.265，
+  即 ep27–32 后开始过拟合（26.9 h 对 250 M 参数偏小，属预期）。
+  **测试集 WER 尚未跑**：`tools/test.py configs/vsr/vsr_lrs3_23h.py --checkpoint /public2/yijun-qian/AutoAVSR_Replication/work_dirs/vsr_lrs3_23h/model_avg_10.pth`。
+  结果归档在 `vis_data/`（events + scalars.json + config.py），完整分析见 [`docs/项目总结.md`](docs/项目总结.md)。
 - **TensorBoard 落盘已验证**：smoke 训练后 `tools/inspect_tensorboard.py` 能列出
   18 条曲线（`loss/loss_ctc/loss_att/decoder_acc/lr/grad_norm/memory/time/data_time`
   + `val/*` + `test/wer/test/num_utts`）；`test/wer` 通过 `--tensorboard-dir` 写入

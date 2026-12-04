@@ -3,10 +3,13 @@
 
     python tools/inspect_tensorboard.py work_dirs/vsr_23h
     python tools/inspect_tensorboard.py work_dirs --tag loss
+    python tools/inspect_tensorboard.py work_dirs --csv-out scalars.csv
 
-输出每个 run 目录下的 tag、点数、最后一个值；`--tag` 只看匹配的曲线。
+输出每个 run 目录下的 tag、点数、最后一个值；`--tag` 只看匹配的曲线；
+`--csv-out` 把 (run, tag, step, value) 全部导出成 CSV，便于写报告/画图。
 """
 import argparse
+import csv
 import os
 import sys
 
@@ -16,6 +19,8 @@ def main():
     parser.add_argument('root', help='events 所在目录（可递归，如 work_dirs）')
     parser.add_argument('--tag', default=None, help='只显示包含该子串的 tag')
     parser.add_argument('--max-tags', type=int, default=40)
+    parser.add_argument('--csv-out', default=None,
+                        help='把 (run, tag, step, value) 导出成 CSV')
     args = parser.parse_args()
 
     try:
@@ -31,6 +36,7 @@ def main():
     if not dirs:
         raise SystemExit(f'{args.root} 下没有 events 文件（确认训练配置里有 TensorboardVisBackend）')
 
+    csv_rows = []
     for run_dir in sorted(dirs):
         accumulator = EventAccumulator(run_dir, size_guidance={'scalars': 0})
         accumulator.Reload()
@@ -46,6 +52,18 @@ def main():
             last = events[-1]
             print(f'  {tag:<28} points={len(events):<6} '
                   f'last={last.value:.6g} (step={last.step})')
+        if args.csv_out:
+            run_name = os.path.relpath(run_dir, args.root)
+            for tag in tags:
+                for event in accumulator.Scalars(tag):
+                    csv_rows.append((run_name, tag, event.step, event.value))
+
+    if args.csv_out:
+        with open(args.csv_out, 'w', newline='', encoding='utf8') as handle:
+            writer = csv.writer(handle)
+            writer.writerow(['run', 'tag', 'step', 'value'])
+            writer.writerows(csv_rows)
+        print(f'\n已导出 {len(csv_rows)} 行 → {args.csv_out}')
 
 
 if __name__ == '__main__':
