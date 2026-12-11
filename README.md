@@ -292,10 +292,16 @@ python tools/train.py configs/asr/asr_lrs3_23h.py   # → work_dirs/asr_lrs3_23h
 
 ### 4.4 评测
 
+> **评测用哪个权重**：`model_avg_10.pth` 是最后 10 个 epoch（66–75）的平均，正好是过拟合最严重的区间；
+> 本次 run 只剩 `epoch_66..75`（`max_keep_ckpts=10` 把验证最好的 `epoch_32` 删了）。
+> 重测优先用 **`epoch_66.pth`**，并用 `epoch_75.pth` / `model_avg_10.pth` 做对照。
+> 配置已加 `save_best='val/loss'`，以后的 run 会额外保存 `best_val_loss_epoch_*.pth`。
+
 ```bash
+# 全量 1321 段（约 16 分钟）；50 条子集的快速对比见 docs/命令大纲.md §6.1
 python tools/test.py configs/vsr/vsr_lrs3_23h.py \
-    --checkpoint /public2/yijun-qian/AutoAVSR_Replication/work_dirs/vsr_lrs3_23h/model_avg_10.pth \
-    --dump-file /public2/yijun-qian/AutoAVSR_Replication/work_dirs/vsr_lrs3_23h/pred_test.tsv
+    --checkpoint /public2/yijun-qian/AutoAVSR_Replication/work_dirs/vsr_lrs3_23h/epoch_66.pth \
+    --dump-file /public2/yijun-qian/AutoAVSR_Replication/work_dirs/vsr_lrs3_23h/pred_ep66.tsv
 
 # 表 5 的 babble 列：用专门配置，改文件里的 noise_snr
 python tools/test.py configs/avsr/avsr_lrs3_noise.py \
@@ -305,7 +311,13 @@ python tools/test.py configs/avsr/avsr_lrs3_noise.py \
 > 也可以 `--cfg-options` 改噪声档位，注意下标：AVSR 的 AddNoise 在
 > `test_dataloader.dataset.pipeline.7`，ASR 在 `.1`。
 
-`wer` 在日志里（`test/wer`），逐句对照看 `--dump-file` 的 tsv。
+`wer` 在日志里（`test/wer`），逐句对照看 `--dump-file` 的 tsv；`tools/test.py` 启动时还会打印
+checkpoint 路径 / 修改时间 / 测试集样本数，结束时打印 `[test] empty hypotheses: n/N` 和 3 条
+`gt/hyp`（判断是否"全是空串"最直接）。
+
+> **本机实跑（2026-12-05/06）**：`test/wer = 100.73`（1,321 段，两次结果一致）。
+> 该值等价于「几乎全部输出空串」，属于**异常**，暂不能当作复现结论；
+> 排查步骤见 [`docs/项目总结.md`](docs/项目总结.md) §6（dump 预测 / 仅 CTC 解码 / `min_len`）。
 
 ### 4.5 单条推理
 
@@ -588,12 +600,14 @@ optim_wrapper = dict(type='AmpOptimWrapper', loss_scale='dynamic',
   | AVSR | 11.2 M | 340.9 M（两套） | 64.4 M | **443.9 M** | — |
 
   差 0.1–0.2 M，属于实现细节（位置编码 buffer、CTC 层 bias 等）。
-- **23 h 子集实跑**（2026-12-03，RTX 4090）：26.86 h / 40,343 段，`max_frames=1200`，
-  75 epoch / 155,092 iter，**约 11.0 h**，峰值显存 **12,060 MB**。
+- **23 h 子集实跑**（2026-12-03 训练，12-05/06 测试，RTX 4090）：26.86 h / 40,343 段，
+  `max_frames=1200`，75 epoch / 155,092 iter，**约 11.0 h**，峰值显存 **12,060 MB**。
   训练 loss 94.2→37.8（epoch 均值），CTC 54.6→6.23，教师强制 acc 0.115→0.477（末条 0.5425）；
   验证 loss 49.78→**44.59（最佳 ep32）**后回升到 46.88，验证 acc 最佳 **0.2998（ep27）**→0.265，
   即 ep27–32 后开始过拟合（26.9 h 对 250 M 参数偏小，属预期）。
-  **测试集 WER 尚未跑**：`tools/test.py configs/vsr/vsr_lrs3_23h.py --checkpoint /public2/yijun-qian/AutoAVSR_Replication/work_dirs/vsr_lrs3_23h/model_avg_10.pth`。
+  **测试 WER = 100.73%（1,321 段，avg10，两次一致）／97.77%（50 条子集，epoch_66）——异常**：
+  都约等于"输出全空"，换权重没有解决；需按 [`docs/项目总结.md`](docs/项目总结.md) §6 先排查解码。
+
   结果归档在 `vis_data/`（events + scalars.json + config.py），完整分析见 [`docs/项目总结.md`](docs/项目总结.md)。
 - **TensorBoard 落盘已验证**：smoke 训练后 `tools/inspect_tensorboard.py` 能列出
   18 条曲线（`loss/loss_ctc/loss_att/decoder_acc/lr/grad_norm/memory/time/data_time`

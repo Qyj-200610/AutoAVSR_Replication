@@ -9,6 +9,7 @@
 import argparse
 import os
 import os.path as osp
+import time
 
 import os.path as _osp
 import sys as _sys
@@ -68,6 +69,23 @@ def main():
         dict(type='TestScalarHook', step=max_epochs)]
 
     runner = Runner.from_cfg(cfg)
+
+    # 把"评的是哪个 ckpt / 哪份 label / 什么解码配置"同时写进日志文件
+    # （logger.info 落盘，只同步 work_dirs 就能定位；print 只到终端）
+    ckpt = args.checkpoint
+    if osp.isfile(ckpt):
+        size_gb = osp.getsize(ckpt) / 1024 ** 3
+        info = (f'[test] checkpoint = {ckpt}\n'
+                f'[test] size = {size_gb:.2f} GB  mtime = {time.ctime(osp.getmtime(ckpt))}')
+    else:
+        info = f'[test] checkpoint = {ckpt}  (文件不存在！)'
+    test_ds = runner.test_dataloader.dataset
+    info += (f'\n[test] ann_file = {test_ds.ann_file}'
+             f'\n[test] samples  = {len(test_ds)}'
+             f'\n[test] decode_cfg = {dict(runner.model.decode_cfg)}')
+    print(info)
+    runner.logger.info(info)
+
     missing, unexpected = load_model_weights(runner.model, args.checkpoint)
     if missing or unexpected:
         print(f'[warn] missing={len(missing)} unexpected={len(unexpected)}')
@@ -78,6 +96,25 @@ def main():
     except Exception:  # pragma: no cover
         pass
     runner.test()
+
+    # 把预测质量写进日志（同步 work_dirs 就能诊断，不必再传 tsv）：
+    # 空串比例是最直接的"解码是否退化"信号；再附 3 条 gt/hyp 对照。
+    try:
+        metrics = getattr(runner.test_evaluator, 'metrics', [])
+        results = list(getattr(metrics[0], 'results', [])) if metrics else []
+        if results:
+            empty = sum(1 for item in results
+                        if not str(item.get('pred', '')).strip())
+            runner.logger.info(
+                f'[test] empty hypotheses: {empty}/{len(results)} '
+                f'= {100.0 * empty / len(results):.1f}%')
+            for item in results[:3]:
+                runner.logger.info(
+                    f"[test] key={item.get('key', '')} | "
+                    f"gt={str(item.get('gt', ''))[:80]!r} | "
+                    f"hyp={str(item.get('pred', ''))[:80]!r}")
+    except Exception as exc:  # pragma: no cover - 诊断信息不该影响评测
+        runner.logger.warning(f'[test] 预测摘要生成失败: {exc}')
 
 
 if __name__ == '__main__':

@@ -35,6 +35,10 @@ default_hooks = dict(
         interval=1,
         max_keep_ckpts=10,
         save_last=True,
+        # 只留最后 10 个的话，验证集最好的 epoch（本次是 32）会被删掉；
+        # save_best 额外保留一份 best_val_loss_epoch_*.pth，评测优先用它。
+        save_best='val/loss',
+        rule='less',
         filename_tmpl='epoch_{}.pth'),
     sampler_seed=dict(type='DistSamplerSeedHook'),
 )

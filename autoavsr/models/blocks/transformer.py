@@ -9,7 +9,13 @@ from .attention import MultiHeadedAttention, PositionalEncoding, PositionwiseFee
 
 
 class TransformerDecoderLayer(nn.Module):
-    """espnet 风格 post-norm decoder layer（self-attn → src-attn → FFN）。"""
+    """espnet 风格 **pre-norm** decoder layer（self-attn → src-attn → FFN）。
+
+    注意：官方用的是 espnet ``TransformerDecoderLayer``，它是 pre-norm
+    （先 LayerNorm 再进子层，残差在外面加）。之前写成 post-norm 时，
+    6 层 decoder 在 23 h 数据上训不动——过拟合 4 条样本都学不会，
+    解码几乎全空。改回 pre-norm 后与官方一致。
+    """
 
     def __init__(self, attention_dim: int, attention_heads: int,
                  linear_units: int, dropout_rate: float):
@@ -29,16 +35,19 @@ class TransformerDecoderLayer(nn.Module):
                 tgt_mask: torch.Tensor,
                 memory_mask: Optional[torch.Tensor]) -> torch.Tensor:
         residual = x
+        x = self.norm1(x)
         x, _ = self.self_attn(x, x, x, mask=tgt_mask)
-        x = self.norm1(residual + self.dropout(x))
+        x = residual + self.dropout(x)
 
         residual = x
+        x = self.norm2(x)
         x, _ = self.src_attn(x, memory, memory, mask=memory_mask)
-        x = self.norm2(residual + self.dropout(x))
+        x = residual + self.dropout(x)
 
         residual = x
+        x = self.norm3(x)
         x = self.feed_forward(x)
-        return self.norm3(residual + self.dropout(x))
+        return residual + self.dropout(x)
 
 
 @MODELS.register_module()
