@@ -84,22 +84,11 @@ class AutoAVSR(BaseModel):
 
     # ------------------------------------------------------------------
     def init_weights(self) -> None:
+        # 官方 E2E 没有自定义 init，全部用 PyTorch 默认（Embedding ~N(0,1)、
+        # Conv/Linear kaiming）。之前自己用 xavier / N(0,0.02) 会把初始特征和
+        # 词嵌入压得比官方小得多，是训练早塌的诱因之一。
         if self.init_cfg is not None:
             super().init_weights()
-            return
-        for module in self.modules():
-            if isinstance(module, (nn.Linear, nn.Conv1d, nn.Conv2d, nn.Conv3d)):
-                nn.init.xavier_uniform_(module.weight)
-                if getattr(module, 'bias', None) is not None:
-                    nn.init.zeros_(module.bias)
-            elif isinstance(module, nn.Embedding):
-                nn.init.normal_(module.weight, mean=0.0, std=0.02)
-            elif isinstance(module, (nn.BatchNorm1d, nn.BatchNorm2d, nn.BatchNorm3d,
-                                     nn.LayerNorm)):
-                nn.init.ones_(module.weight)
-                nn.init.zeros_(module.bias)
-            elif isinstance(module, nn.MultiheadAttention):  # pragma: no cover
-                continue
 
     # ------------------------------------------------------------------
     def _encode(self, backbone, projector, encoder, x, lengths):

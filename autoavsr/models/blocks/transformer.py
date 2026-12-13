@@ -5,7 +5,8 @@ import torch
 import torch.nn as nn
 
 from ...registry import MODELS
-from .attention import MultiHeadedAttention, PositionalEncoding, PositionwiseFeedForward
+from .attention import (LayerNorm, MultiHeadedAttention, PositionalEncoding,
+                        PositionwiseFeedForward)
 
 
 class TransformerDecoderLayer(nn.Module):
@@ -26,9 +27,9 @@ class TransformerDecoderLayer(nn.Module):
                                              dropout_rate)
         self.feed_forward = PositionwiseFeedForward(attention_dim, linear_units,
                                                     dropout_rate)
-        self.norm1 = nn.LayerNorm(attention_dim)
-        self.norm2 = nn.LayerNorm(attention_dim)
-        self.norm3 = nn.LayerNorm(attention_dim)
+        self.norm1 = LayerNorm(attention_dim)
+        self.norm2 = LayerNorm(attention_dim)
+        self.norm3 = LayerNorm(attention_dim)
         self.dropout = nn.Dropout(dropout_rate)
 
     def forward(self, x: torch.Tensor, memory: torch.Tensor,
@@ -75,7 +76,7 @@ class TransformerDecoder(nn.Module):
             for _ in range(num_layers)
         ])
         # 官方 pre-norm decoder 在最后一层后还有 after_norm
-        self.after_norm = nn.LayerNorm(attention_dim)
+        self.after_norm = LayerNorm(attention_dim)
         self.output_layer = nn.Linear(attention_dim, vocab_size)
         self.dropout = nn.Dropout(dropout_rate)
 
@@ -100,4 +101,4 @@ class TransformerDecoder(nn.Module):
             memory_mask = memory_mask[:, None, None, :]
         for layer in self.decoders:
             x = layer(x, memory, tgt_mask, memory_mask)
-        return self.output_layer(self.dropout(self.after_norm(x)))
+        return self.output_layer(self.after_norm(x))

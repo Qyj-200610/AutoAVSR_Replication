@@ -10,6 +10,13 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 
+class LayerNorm(nn.LayerNorm):
+    """espnet LayerNorm：eps=1e-12（nn.LayerNorm 默认 1e-5）。"""
+
+    def __init__(self, normalized_shape, eps: float = 1e-12, **kwargs):
+        super().__init__(normalized_shape, eps=eps, **kwargs)
+
+
 class Swish(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return x * torch.sigmoid(x)
@@ -140,7 +147,8 @@ class PositionwiseFeedForward(nn.Module):
     def __init__(self, idim: int, hidden: int, dropout_rate: float,
                  activation: Optional[nn.Module] = None):
         super().__init__()
-        activation = Swish() if activation is None else activation
+        # 官方 positionwise_feed_forward.py 用的是 torch.relu，不是 Swish
+        activation = nn.ReLU() if activation is None else activation
         self.w_1 = nn.Linear(idim, hidden)
         self.w_2 = nn.Linear(hidden, idim)
         self.activation = activation

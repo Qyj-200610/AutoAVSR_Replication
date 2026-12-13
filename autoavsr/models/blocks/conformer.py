@@ -6,6 +6,7 @@ import torch.nn as nn
 
 from ...registry import MODELS
 from .attention import (
+    LayerNorm,
     RelPositionMultiHeadedAttention,
     RelPositionalEncoding,
     PositionwiseFeedForward,
@@ -26,7 +27,7 @@ class ConformerConvModule(nn.Module):
             channels, channels, kernel_size,
             groups=channels, padding=(kernel_size - 1) // 2)
         self.norm_type = norm
-        self.norm = (nn.LayerNorm(channels) if norm == 'layer_norm'
+        self.norm = (LayerNorm(channels) if norm == 'layer_norm'
                      else nn.BatchNorm1d(channels))
         self.pointwise_conv2 = nn.Conv1d(channels, channels, kernel_size=1)
         self.activation = Swish()
@@ -60,14 +61,14 @@ class ConformerLayer(nn.Module):
         self.feed_forward = PositionwiseFeedForward(
             attention_dim, linear_units, dropout_rate)
         self.macaron = macaron
-        self.norm_ff = nn.LayerNorm(attention_dim)
-        self.norm_mha = nn.LayerNorm(attention_dim)
-        self.norm_ff_macaron = nn.LayerNorm(attention_dim)
+        self.norm_ff = LayerNorm(attention_dim)
+        self.norm_mha = LayerNorm(attention_dim)
+        self.norm_ff_macaron = LayerNorm(attention_dim)
         self.feed_forward_macaron = PositionwiseFeedForward(
             attention_dim, linear_units, dropout_rate)
         self.conv_module = ConformerConvModule(attention_dim, cnn_kernel, dropout_rate)
-        self.norm_conv = nn.LayerNorm(attention_dim)
-        self.norm_final = nn.LayerNorm(attention_dim)
+        self.norm_conv = LayerNorm(attention_dim)
+        self.norm_final = LayerNorm(attention_dim)
         self.dropout = nn.Dropout(dropout_rate)
 
     def forward(self, x: torch.Tensor, mask: Optional[torch.Tensor],
@@ -75,7 +76,7 @@ class ConformerLayer(nn.Module):
         if self.macaron:
             residual = x
             x = self.norm_ff_macaron(x)
-            x = residual + 0.5 * self.feed_forward_macaron(x)
+            x = residual + 0.5 * self.dropout(self.feed_forward_macaron(x))
 
         residual = x
         x = self.norm_mha(x)
@@ -89,7 +90,7 @@ class ConformerLayer(nn.Module):
 
         residual = x
         x = self.norm_ff(x)
-        x = residual + 0.5 * self.feed_forward(x)
+        x = residual + 0.5 * self.dropout(self.feed_forward(x))
         return self.norm_final(x)
 
 
@@ -119,7 +120,7 @@ class ConformerEncoder(nn.Module):
                 macaron=macaron)
             for _ in range(num_blocks)
         ])
-        self.after_norm = nn.LayerNorm(attention_dim)
+        self.after_norm = LayerNorm(attention_dim)
 
     def forward(self, x: torch.Tensor, mask: Optional[torch.Tensor] = None) -> torch.Tensor:
         """Args:

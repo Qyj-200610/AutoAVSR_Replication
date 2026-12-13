@@ -1,19 +1,19 @@
 #!/usr/bin/env python
 """过拟合小批量自检：验证"数据 → 模型 → loss → 解码"整条链路。
 
-用**评测 pipeline**（确定性，不做随机裁剪/加噪）取 N 条训练样本，
-原地训练若干步，然后分别用 attention beam / CTC 贪心解码：
+用**评测 pipeline**（确定性）取 N 条训练样本，**分批**原地训练若干步，
+然后分别用 attention beam / CTC 贪心解码：
 
 - loss 迅速下降、`decoder_acc` 接近 1、解码能还原 gt → 链路正常，
-  测试集 WER 高是数据量/泛化问题（该上 438 h 或早停）；
+  测试集 WER 高是数据量/泛化问题；
 - loss 降不下去，或过拟合后解码仍是乱码/空串 → 特征/对齐/模型有 bug。
 
-    cd /public2/yijun-qian/AutoAVSR_Replication
     python tools/overfit_batch.py configs/vsr/vsr_lrs3_23h.py \
-        --num-samples 4 --steps 300 --lr 1e-3
+        --num-samples 50 --batch-size 8 --steps 800 --lr 2e-4
 """
 import argparse
 import copy
+import functools
 import os.path as osp
 import sys
 import time
@@ -34,9 +34,12 @@ def build_collate(collate_cfg):
     cfg = dict(collate_cfg)
     fn = FUNCTIONS.get(cfg.pop('type'))
     if cfg:
-        import functools
         return functools.partial(fn, **cfg)
     return fn
+
+
+def to_device(batch, device):
+    return {k: (v.to(device) if torch.is_tensor(v) else v) for k, v in batch.items()}
 
 
 def topk_first_step(model, feat, mask, tokenizer, k=5):
@@ -56,6 +59,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('config')
     parser.add_argument('--num-samples', type=int, default=4)
+    parser.add_argument('--batch-size', type=int, default=8,
+                        help='每批样本数（默认 8；50 条别再拼成一个 batch）')
     parser.add_argument('--steps', type=int, default=300)
     parser.add_argument('--lr', type=float, default=1e-3)
     parser.add_argument('--log-every', type=int, default=25)
@@ -96,20 +101,26 @@ def main():
     n = min(args.num_samples, len(dataset))
     samples = [dataset[i] for i in range(n)]
     collate_fn = build_collate(cfg.train_dataloader.get('collate_fn', 'pad_collate'))
-    batch = collate_fn(samples)
-    device = torch.device(args.device)
-    batch = {k: (v.to(device) if torch.is_tensor(v) else v) for k, v in batch.items()}
 
-    print(f'[1/4] 样本 {n} 条，ann_file={dataset.ann_file}')
-    print(f'      targets 长度: {batch["targets"].ne(-1).sum(dim=1).tolist()}')
+    bs = max(1, args.batch_size)
+    batches = [collate_fn(samples[i:i + bs]) for i in range(0, n, bs)]
+    device = torch.device(args.device)
+
+    print(f'[1/4] 样本 {n} 条 → {len(batches)} 个 batch（每批 ≤{bs}）')
+    print(f'      ann_file={dataset.ann_file}')
+    print(f'      targets 长度: '
+          f'{[int(b["targets"].ne(-1).sum(1).max()) for b in batches]}（每批最大长度）')
 
     model = MODELS.build(cfg.model).to(device)
     model.train()
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
+    if device.type == 'cuda':
+        torch.cuda.empty_cache()
 
     print(f'[2/4] 过拟合 {args.steps} 步（lr={args.lr}）...')
     start = time.time()
     for step in range(1, args.steps + 1):
+        batch = to_device(batches[(step - 1) % len(batches)], device)
         output = model(**batch, mode='loss')
         loss = output['loss']
         optimizer.zero_grad(set_to_none=True)
@@ -119,38 +130,46 @@ def main():
         if step % args.log_every == 0 or step == 1:
             print(f'      step {step:>4}/{args.steps}: '
                   f'loss={output["loss"].item():8.3f} '
-                  f'ctc={output["loss_ctc"].item():6.3f} '
+                  f'ctc={output["loss_ctc"].item():7.3f} '
                   f'att={output["loss_att"].item():8.3f} '
-                  f'acc={output["decoder_acc"].item():.3f}')
+                  f'acc={output["decoder_acc"].item():.3f}', flush=True)
     print(f'      用时 {time.time() - start:.1f}s')
 
     print('[3/4] 解码 ...')
     model.eval()
+    gts, beams, ctcs, first = [], [], [], None
+    total_acc, total_n, total_loss = 0.0, 0, 0.0
     with torch.no_grad():
-        loss_dict = model(**batch, mode='val_loss')
-        pred = model(**batch, mode='predict')
-        feat, mask, ilens = model.extract_feat(batch['inputs'], batch['input_lengths'])
-        ctc_logp = model.head.ctc_logits(feat).log_softmax(dim=-1)
-        ctc_texts = []
-        for i in range(feat.size(0)):
-            tokens = greedy_ctc_decode(ctc_logp[i, :int(ilens[i].item())], blank=0)
-            ctc_texts.append(model.tokenizer.decode(tokens)
-                             if model.tokenizer is not None else str(tokens))
-        first = topk_first_step(model, feat, mask, model.tokenizer)
+        for bi, batch_cpu in enumerate(batches):
+            batch = to_device(batch_cpu, device)
+            loss_dict = model(**batch, mode='val_loss')
+            pred = model(**batch, mode='predict')
+            feat, mask, ilens = model.extract_feat(batch['inputs'], batch['input_lengths'])
+            ctc_logp = model.head.ctc_logits(feat).log_softmax(dim=-1)
+            nb = feat.size(0)
+            total_acc += float(loss_dict['decoder_acc']) * nb
+            total_n += nb
+            total_loss += float(loss_dict['loss']) * nb
+            for i in range(nb):
+                tokens = greedy_ctc_decode(
+                    ctc_logp[i, :int(ilens[i].item())], blank=0)
+                gts.append(pred['gt_texts'][i])
+                beams.append(pred['pred_texts'][i])
+                ctcs.append(model.tokenizer.decode(tokens)
+                            if model.tokenizer is not None else str(tokens))
+            if first is None:
+                first = topk_first_step(model, feat, mask, model.tokenizer)
 
-    print(f'      过拟合后 loss={loss_dict["loss"].item():.3f} '
-          f'acc={loss_dict["decoder_acc"].item():.3f}')
-    print('[4/4] 结果')
-    for i in range(n):
-        print(f'  [{i}] gt   : {pred["gt_texts"][i]!r}')
-        print(f'      beam : {pred["pred_texts"][i]!r}')
-        print(f'      ctc  : {ctc_texts[i]!r}')
-        first_i = topk_first_step(model, feat[i:i + 1], mask[i:i + 1],
-                                  model.tokenizer)
-        print('      首步 top-5: ' +
-              ', '.join(f'{pid}:{piece!r}({prob:.3f})'
-                        for pid, piece, prob in first_i))
-    print('  首步 top-5（样本 0，sos → ?）: ' +
+    print(f'      过拟合后 loss={total_loss / max(1, total_n):.3f} '
+          f'acc={total_acc / max(1, total_n):.3f}')
+    print('[4/4] 结果（前 10 条）')
+    for i in range(min(10, n)):
+        print(f'  [{i}] gt   : {gts[i]!r}')
+        print(f'      beam : {beams[i]!r}')
+        print(f'      ctc  : {ctcs[i]!r}')
+    exact = sum(1 for g, b in zip(gts, beams) if g.strip().lower() == b.strip().lower())
+    print(f'  beam == gt 完全一致: {exact}/{n}')
+    print('  首步 top-5（batch0 样本 0）: ' +
           ', '.join(f'{pid}:{piece!r}({prob:.3f})' for pid, piece, prob in first))
 
 
