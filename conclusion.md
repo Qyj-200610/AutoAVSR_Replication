@@ -3,9 +3,10 @@
 > 目标：在**单张 RTX 4090（24 GB）**上用 mmengine 复现 Auto-AVSR 的数据 → 训练 → 评测 → 推理全流程，
 > 并在 23 h 子集上完成 VSR 训练与测试。
 >
-> **当前状态（2026-12-06）**：训练完成（75 epoch，11 h）；测试跑完（1,321 段），
-> 但 **WER = 100.73%**，属于**异常结果**，说明解码几乎全为空串，需要先排查解码/模型，
-> 暂不能作为复现结论。
+> **当前状态（2026-12-11）**：WER≈100% 的**根因已定位并修复**——decoder 误用了
+> post-norm，官方（espnet）是 **pre-norm**（见 §5 #11）。修复后过拟合 4 条样本 600 步：
+> **acc 0.98，3/4 条 beam 与 gt 完全一致**。旧 ckpt 作废，**需用修复后的代码重训 23 h（约 11 h）**，
+> 然后再测 WER。
 >
 > 命令入口：[`命令大纲.md`](docs/命令大纲.md)　｜　工程说明：[`../README.md`](README.md)　｜　论文/环境坑：[`AutoAVSR_复现指南.md`](docs/AutoAVSR_复现指南.md)
 
@@ -150,7 +151,8 @@ python tools/inspect_tensorboard.py /public2/yijun-qian/AutoAVSR_Replication/wor
 | 7 | batch sampler 把 `batch_size` 当样本上限用 | mmengine 会把 dataloader 的 `batch_size` 传进 batch_sampler | 增加 `max_batch_size`，忽略框架传参 |
 | 8 | 数据集只读、无法写 `_0to100.csv` | `/public/dataset` 只读 | `limit_length.py --out-csv` 写到仓库 `data/labels/`，config 用绝对路径 |
 | 9 | `--cfg-options ann_file=...` 没生效，仍读旧 label | 命令行覆盖容易漏 | config 内置 `label_root`；`tools/train.py` 启动打印 train/val/test 实际 `ann_file` |
-| 10 | test WER = 100.73%（≈ 空预测） | 待定：eos 过早/beam 退化为主，其次模型偏弱 | 见 §6 排查计划（dump 预测、CTC-only 解码、min_len、length_norm） |
+| 10 | test WER = 100.73%（≈ 空预测） | 表面像 eos 过早；实际是 #11 的 decoder 结构 bug | 换 `min_len`/纯 CTC/avg10 均无改善，排除了 beam search 与权重问题 |
+| 11 | 过拟合 4 条样本 300 步也学不会（acc≈0.06，beam/CTC 全空） | **`TransformerDecoderLayer` 写成了 post-norm**，官方 espnet 是 **pre-norm**；6 层 post-norm 在本任务上训不动（本地 6 层对照：post-norm acc≈0.14/0.43，pre-norm acc=1.000） | 改为 pre-norm；修复后 600 步 **acc 0.98**，3/4 条 beam 与 gt 完全一致（未对上的那条是同一 talk 的连续片段，画面极像） |
 
 ## 6. WER 异常的排查计划（下一步）
 
@@ -163,6 +165,9 @@ python tools/inspect_tensorboard.py /public2/yijun-qian/AutoAVSR_Replication/wor
 
 **若训练样本也差，再做过拟合自检**：`python tools/overfit_batch.py configs/vsr/vsr_lrs3_23h.py --num-samples 4 --steps 300 --lr 1e-3`。
 acc 能到 1.0 且 beam 还原 gt → 链路正常，问题在数据量；否则是特征/对齐 bug。
+
+**修复 decoder 后仍要查"视频有没有被用上"**：`python tools/check_memory.py configs/vsr/vsr_lrs3_23h.py --checkpoint <best ckpt> --num-batches 8`。
+normal 与 zeros 的 acc 差 < 0.02 → 模型只在当语言模型跑。
 
 先确认"预测是否为空"，再决定改解码还是改训练：
 
@@ -206,26 +211,30 @@ python tools/test.py configs/vsr/vsr_lrs3_23h.py \
 4. **权重不通用**：本仓库 `state_dict` key 与官方 ckpt 不同，T1 必须用官方仓库。
 5. **单卡**：无 DDP、无 `SLURM_JOB_ID` 分支。
 
+> 修复记录：decoder 曾误用 post-norm，已改回 espnet 的 **pre-norm**（§5 #11）；修复后的 ckpt 才有效。
+
 ## 8. 结论
 
-- **管线已跑通**：26.86 h 子集、75 epoch、11 h 单卡训练完成；TensorBoard、断点续训、评测、推理全部可用；19 个单测通过。
-- **训练本身是"能收敛但泛化差"**：train loss 94→37.8、教师强制 acc 0.115→0.477；val 在 ep27–32 后过拟合，val acc 最高 0.30。
-- **评测结果不可用**：test WER = 100.73%，几乎等价于全部输出空串；在解码问题解决前，不能与论文 WER 对比。
-- **下一步不是调参，而是先定位解码**：按 §6 的三步 dump/CTC-only/min_len 排查；确认后再决定是修 beam search 还是回到训练（438 h）。
+- **WER≈100% 的根因是模型代码 bug，不是数据或 beam search**：decoder 误用 post-norm，
+  6 层 post-norm 学不动（过拟合 4 条样本 300 步 acc 仅 0.06）；改回 espnet 的 pre-norm 后，
+  600 步 acc 0.98、3/4 条 beam 完全正确。
+- **旧结果全部作废**：`epoch_66` / `model_avg_10` 都是在错误 decoder 下训的，不能作为复现依据；
+  之前"train acc 0.477 / val acc 0.30 / WER 100.73%"都是这个 bug 的表现。
+- **管线其余部分已验证**：数据读取、词表（5049）、loss/backward、TensorBoard、断点续训、评测工具均正常；19 个单测通过。
+- **下一步**：用修复后的代码重训 23 h（约 11 h，新 `work_dir`），再测 WER；通过后再考虑 438 h。
 
 ## 9. 后续计划
 
 | 优先级 | 事项 | 命令/说明 |
 |---|---|---|
-| P0 | 按 §6 三步定位"空预测"原因 | dump tsv + `ctc_weight=1.0` + `min_len=5` |
-| P0 | 若确认 eos 过早：给 beam search 加 length normalization / eos penalty，或调 `min_len`/`length_bonus` 后重测 | 改 `autoavsr/evaluation/beam_search.py` |
-| P0 | 修复后重跑 test（~16 min），并把 `test/wer` 写回训练 run | `--tensorboard-dir .../20261203_202305/vis_data` |
-| P1 | 若解码正常但 WER 仍差：全量 438 h 训练（lr 1e-3，max_frames 1600） | `bash tools/run_bg.sh configs/vsr/vsr_lrs3_438h.py vsr_438h` |
-| P1 | 与论文 23 h VSR WER 对比，记录差异原因 | — |
-| P2 | 表 5 噪声评测（babble SNR 0/5/10） | `configs/avsr/avsr_lrs3_noise.py` + `--cfg-options model.noise_snr=...` |
+| P0 | 用修复后的 decoder 重训 23 h（新 work_dir，约 11 h） | `python -u tools/train.py configs/vsr/vsr_lrs3_23h.py --work-dir <REPO>/work_dirs/vsr_lrs3_23h_fix` |
+| P0 | 重训后先跑 `overfit_batch`（应几秒 acc≈1）再跑 test | `python tools/test.py configs/vsr/vsr_lrs3_23h.py --checkpoint .../best_val_loss_epoch_*.pth` |
+| P0 | 记录 test WER，与论文 23 h VSR 对比 | 用 `--dump-file` 抽看预测 |
+| P1 | 若 WER 仍明显差：全量 438 h（lr 1e-3，max_frames 1600） | `configs/vsr/vsr_lrs3_438h.py` |
+| P2 | 表 5 噪声评测（babble SNR 0/5/10） | `configs/avsr/avsr_lrs3_noise.py` |
 | P2 | ASR / AVSR 同流程跑通，凑齐论文表格 | `configs/asr/asr_lrs3_23h.py`、`configs/avsr/avsr_lrs3_eval.py` |
 
 ---
 
-*更新时间：2026-12-06；数据来源：`work_dirs/20261203_202305/vis_data/scalars.json`（7,800 条 log）
+*更新时间：2026-12-11；数据来源：`work_dirs/20261203_202305/vis_data/scalars.json`（7,800 条 log）
 与 `20261205_201614`、`20261206_125225` 的 `test/wer`。*

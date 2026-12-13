@@ -145,7 +145,12 @@ def main():
         print(f'  [{i}] gt   : {pred["gt_texts"][i]!r}')
         print(f'      beam : {pred["pred_texts"][i]!r}')
         print(f'      ctc  : {ctc_texts[i]!r}')
-    print(f'  首步 top-{len(first)}（sos → ?）: ' +
+        first_i = topk_first_step(model, feat[i:i + 1], mask[i:i + 1],
+                                  model.tokenizer)
+        print('      首步 top-5: ' +
+              ', '.join(f'{pid}:{piece!r}({prob:.3f})'
+                        for pid, piece, prob in first_i))
+    print('  首步 top-5（样本 0，sos → ?）: ' +
           ', '.join(f'{pid}:{piece!r}({prob:.3f})' for pid, piece, prob in first))
 
 

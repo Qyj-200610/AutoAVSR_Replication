@@ -57,6 +57,7 @@ class CTCAttentionHead(nn.Module):
                  label_smoothing: float = 0.1,
                  ignore_id: int = -1,
                  blank_id: int = 0,
+                 ctc_dropout_rate: float = 0.1,
                  normalize_length: bool = False):
         super().__init__()
         self.vocab_size = int(vocab_size)
@@ -64,6 +65,8 @@ class CTCAttentionHead(nn.Module):
         self.ignore_id = int(ignore_id)
         self.blank_id = int(blank_id)
         self.ctc_linear = nn.Linear(encoder_dim, self.vocab_size, bias=True)
+        # 官方 CTC 模块在 ctc_lo 前有一个 dropout（只在算 loss 时用）
+        self.ctc_dropout = nn.Dropout(ctc_dropout_rate)
         self.att_criterion = LabelSmoothingLoss(
             self.vocab_size, self.ignore_id, label_smoothing, normalize_length)
 
@@ -83,12 +86,16 @@ class CTCAttentionHead(nn.Module):
         """
         att_targets = targets if att_targets is None else att_targets
         # ---- CTC
-        log_probs = self.ctc_logits(feats).log_softmax(dim=-1).transpose(0, 1)
+        # 官方 ctc.py：CTCLoss(reduction='sum') 之后除以 **batch size**
+        # （= 每个 utterance 的 CTC loss 求和再平均），不是除以 token 总数。
+        # 我们之前除以 token 数，导致 CTC 梯度比官方弱约 10 倍，encoder 被饿死。
+        log_probs = self.ctc_logits(self.ctc_dropout(feats)).log_softmax(
+            dim=-1).transpose(0, 1)
         ctc_targets = targets.masked_fill(targets < 0, self.blank_id)
         ctc_sum = F.ctc_loss(
             log_probs, ctc_targets, input_lengths, target_lengths,
             blank=self.blank_id, reduction='sum', zero_infinity=True)
-        loss_ctc = ctc_sum / target_lengths.sum().clamp_min(1)
+        loss_ctc = ctc_sum / max(1, int(feats.size(0)))
 
         # ---- attention（目标含 eos，与官方 add_sos_eos 一致）
         loss_att = self.att_criterion(decoder_outputs, att_targets)

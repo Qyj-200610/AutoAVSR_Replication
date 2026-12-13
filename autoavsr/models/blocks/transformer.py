@@ -74,6 +74,8 @@ class TransformerDecoder(nn.Module):
                                     linear_units, dropout_rate)
             for _ in range(num_layers)
         ])
+        # 官方 pre-norm decoder 在最后一层后还有 after_norm
+        self.after_norm = nn.LayerNorm(attention_dim)
         self.output_layer = nn.Linear(attention_dim, vocab_size)
         self.dropout = nn.Dropout(dropout_rate)
 
@@ -98,4 +100,4 @@ class TransformerDecoder(nn.Module):
             memory_mask = memory_mask[:, None, None, :]
         for layer in self.decoders:
             x = layer(x, memory, tgt_mask, memory_mask)
-        return self.output_layer(self.dropout(x))
+        return self.output_layer(self.dropout(self.after_norm(x)))

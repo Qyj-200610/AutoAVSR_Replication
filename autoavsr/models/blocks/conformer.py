@@ -17,7 +17,8 @@ class ConformerConvModule(nn.Module):
     """Conformer 卷积模块：pointwise → GLU → depthwise → BN/LN → swish → pointwise。"""
 
     def __init__(self, channels: int, kernel_size: int, dropout_rate: float,
-                 norm: str = 'layer_norm'):
+                 norm: str = 'batch_norm'):
+        # 官方 ConvolutionModule 用 BatchNorm1d（espnet），之前默认 layer_norm 是差异点
         super().__init__()
         assert norm in ('layer_norm', 'batch_norm')
         self.pointwise_conv1 = nn.Conv1d(channels, 2 * channels, kernel_size=1)

@@ -55,7 +55,8 @@ class RelPositionalEncoding(PositionalEncoding):
         x = x * self.xscale
         center = self.rel_pe.size(1) // 2
         pos_emb = self.rel_pe[:, center - x.size(1) + 1:center + x.size(1)]
-        return self.dropout(x), pos_emb
+        # 官方 espnet 对 pos_emb 也做 dropout（之前漏了）
+        return self.dropout(x), self.dropout(pos_emb)
 
 
 class MultiHeadedAttention(nn.Module):
@@ -92,8 +93,11 @@ class RelPositionMultiHeadedAttention(MultiHeadedAttention):
     def __init__(self, n_head: int, n_feat: int, dropout_rate: float, bias: bool = True):
         super().__init__(n_head, n_feat, dropout_rate, bias)
         self.linear_pos = nn.Linear(n_feat, n_feat, bias=False)
+        # 官方用 xavier 初始化 pos_bias（之前用 0 初始化，是差异点）
         self.pos_bias_u = nn.Parameter(torch.zeros(self.h, self.d_k))
         self.pos_bias_v = nn.Parameter(torch.zeros(self.h, self.d_k))
+        nn.init.xavier_uniform_(self.pos_bias_u)
+        nn.init.xavier_uniform_(self.pos_bias_v)
 
     def _relative_shift(self, x: torch.Tensor) -> torch.Tensor:
         """``[B, H, Tq, 2T-1]`` → ``[B, H, Tq, Tq]``。

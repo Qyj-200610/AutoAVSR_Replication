@@ -41,6 +41,7 @@ class AutoAVSR(BaseModel):
                  head: Optional[dict] = None,
                  decode: Optional[dict] = None,
                  tokenizer: Optional[dict] = None,
+                 feat_var_weight: float = 0.0,
                  data_preprocessor: Optional[dict] = None,
                  init_cfg: Optional[dict] = None):
         super().__init__(data_preprocessor=data_preprocessor, init_cfg=init_cfg)
@@ -50,6 +51,8 @@ class AutoAVSR(BaseModel):
         self.sos = self.vocab_size - 1
         self.eos = self.vocab_size - 1
         self.ignore_id = -1
+        # 防 encoder 塌缩：惩罚 batch 内 pool 后特征 std 过小
+        self.feat_var_weight = float(feat_var_weight)
 
         need_visual = modality in ('video', 'audiovisual')
         need_audio = modality in ('audio', 'audiovisual')
@@ -179,10 +182,20 @@ class AutoAVSR(BaseModel):
         target_lengths = (targets != self.ignore_id).sum(dim=1)
         head_out = self.head(feat, ilens, targets, decoder_out, target_lengths,
                              att_targets=ys_out)
+        # 防塌缩正则：batch 内按时间 pool 后，各特征维的 std 不应接近 0。
+        # 训练中 encoder 若把所有输入映射成同一个常数，这一项会把它拉回来。
+        if self.feat_var_weight > 0 and feat.size(0) > 1:
+            lengths = ilens.clamp(min=1).to(feat.dtype).unsqueeze(-1)
+            pooled = (feat * mask.unsqueeze(-1)).sum(1) / lengths
+            std = pooled.std(dim=0, unbiased=False).clamp_min(1e-6)
+            loss_var = torch.relu(1.0 - std).mean()
+        else:
+            loss_var = feat.new_zeros(())
         return dict(
-            loss=head_out['loss'],
+            loss=head_out['loss'] + self.feat_var_weight * loss_var,
             loss_ctc=head_out['loss_ctc'],
             loss_att=head_out['loss_att'],
+            loss_var=loss_var,
             decoder_acc=head_out['acc'],
         )
 

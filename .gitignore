@@ -10,3 +10,7 @@ data/
 
 .venv/
 docs
+
+DPKW_KEY.txt
+
+auto_avsr_official

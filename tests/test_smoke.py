@@ -306,6 +306,21 @@ def test_out_of_range_target_raises_clear_error():
         model(**batch, mode='loss')
 
 
+def test_feat_var_regularizer():
+    """feat_var_weight>0 时应返回有限的 loss 和非负的 loss_var。"""
+    model = _tiny_model()
+    model.feat_var_weight = 1.0
+    batch = dict(
+        inputs=torch.randn(4, 8, 1, 88, 88),
+        input_lengths=torch.tensor([8, 8, 8, 8]),
+        targets=torch.randint(1, 62, (4, 5)),
+    )
+    out = model(**batch, mode='loss')
+    assert 'loss_var' in out
+    assert torch.isfinite(out['loss'])
+    assert float(out['loss_var']) >= 0.0
+
+
 def test_pyav_compat_with_av19_and_av18():
     """PyAV 19 删了 metadata_errors，老 torchvision 还在传 → 要自动丢掉。"""
     import types

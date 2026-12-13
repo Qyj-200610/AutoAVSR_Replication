@@ -15,6 +15,8 @@ model = dict(
     type='AutoAVSR',
     modality='video',
     vocab_size=model_vocab_size,
+    # 防 encoder 塌缩的方差正则权重（0 = 关闭）；遇塌缩时设 1.0
+    feat_var_weight=0.0,
     visual_backbone=dict(type='VisualResNet18', relu_type='swish'),
     visual_projector=dict(
         type='LinearProjector', in_features=512, out_features=768),

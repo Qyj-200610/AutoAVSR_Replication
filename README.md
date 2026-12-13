@@ -70,6 +70,7 @@ tools/
 ├── check_model.py          # 打印参数量，对照论文 §3.3
 ├── check_paths.py          # 打印配置里各路径的解析结果（换机器先跑）
 ├── check_train.py          # 训练前自检：读一批真实数据 + 前向反向 + 显存/速度
+├── check_memory.py         # 验证模型是否真的用上了视频：normal vs shuffled vs zeros
 ├── convert_text_labels.py     # 5 列 label（带文本）→ 4 列（官方 spm 重编码）
 ├── build_labels_from_text.py  # 4 列 label（无文本）→ 用 lrs3_text_seg16s 重编码
 ├── inspect_tensorboard.py  # 不开网页检查 events 里的曲线（ssh 排查用）
@@ -619,6 +620,10 @@ optim_wrapper = dict(type='AmpOptimWrapper', loss_scale='dynamic',
 - **词表核对**：官方 `unigram5000_units.txt` 是 5047 piece（id 1..5047），token_list = 5049；
   本地 labels 的 200/200 行 ids 与「大写文本 + 官方 spm」的编码完全一致 → 之前 5038 报错是因为
   config 误写 5002，不是数据问题。
+- **WER≈100% 的根因（2026-12-11）**：decoder 误写成 post-norm，官方 espnet 是 **pre-norm**；
+  6 层 post-norm 在本任务上学不动（过拟合 4 条样本 300 步 acc 仅 0.06，beam/CTC 全空）。
+  改回 pre-norm 后：600 步 **acc 0.98**、3/4 条 beam 与 gt 完全一致，CTC 也输出真实词。
+  旧 ckpt 作废，需重训（`--work-dir .../vsr_lrs3_23h_fix`）。
 - **训练前自检工具**：`tools/check_train.py` 在 dummy 数据和真实配置上都能跑通
   （读一个 batch → loss 有限 → 反向 → 打印峰值显存），失败时会停在具体阶段
   （dataset / model / data / loss），便于逐条排查。
