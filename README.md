@@ -8,8 +8,11 @@
 >
 > **项目总结（含 23 h 实跑结果与后续计划）**：[`docs/项目总结.md`](docs/项目总结.md)
 >
-> T1（用官方 ckpt 复现 20.3 / 0.93）请继续用官方 `auto_avsr` 仓库：本仓库的
-> `state_dict` key 与官方不同，权重不互通（见下文「与官方的差异」）。
+> **目标：复现 Auto-AVSR 的音视频 AVSR 模型**（官方 v1.0.0 `lightning_av.py`）。
+> 论文主结果：VSR 20.3 / **AVSR 0.93** / ASR 0.99（均为 3448 h 训练的模型）。
+> 本仓库已对齐 AVSR 结构（双 Conformer + MLP fusion），并提供一个转换工具把**官方 v1.0.0 AVSR
+> 权重**转成本仓库 key（已验证 0 missing / 0 unexpected），可用于评测（预期 ~0.93%）或微调。
+> VSR/ASR 配置保留为消融/对照分支（23 h 从零训的 VSR 天花板 ~96.6%，见 §4.0）。
 
 ---
 
@@ -123,6 +126,58 @@ tensorboard --logdir /public2/yijun-qian/AutoAVSR_Replication/work_dirs --port 6
 ---
 
 ## 4. 真实 LRS3 流程（本机路径已写进配置）
+
+### 4.0 AVSR 主线（音视频，当前目标）
+
+Auto-AVSR 的论文结果（VSR 20.3 / **AVSR 0.93** / ASR 0.99）来自 3448 h 训练的 AVSR 模型。
+本仓库的 AVSR 与官方 v1.0.0 `lightning_av.py` 对齐：visual ResNet+Conformer（12 层）与
+audio ResNet+Conformer（12 层）→ concat(1536) → MLP(8192, BN) → 768 → 6 层 decoder。
+
+```bash
+# ① 双流冒烟（合成数据，3 epoch，CPU 可跑）
+python tools/make_dummy_data.py
+python tools/train.py configs/_smoke_/avsr_dummy.py
+
+# ② 23 h AVSR 训练（4090：max_frames 600；OOM 就降到 400）
+cd /public2/yijun-qian/AutoAVSR_Replication
+tmux new -s avsr_23h
+python -u tools/train.py configs/avsr/avsr_lrs3_23h.py 2>&1 | tee -a logs/avsr_23h.log
+
+# ③ 评测（test WER）
+python tools/test.py configs/avsr/avsr_lrs3_23h.py \
+    --checkpoint <ckpt> --dump-file work_dirs/avsr_lrs3_23h/pred.tsv
+
+# ④ 438 h 全量（lr 1e-3，单卡数天，建议多卡）
+python -u tools/train.py configs/avsr/avsr_lrs3_438h.py
+```
+
+**用官方 v1.0.0 AVSR 权重（3448 h，0.93% WER）在本仓库评测**：
+
+```bash
+# 拉 v1.0.0（main 分支已删除 AVSR）
+git clone --branch v1.0.0 --depth 1 https://github.com/mpc001/auto_avsr.git auto_avsr_v1
+
+# 下载 AVSR 权重
+pip install gdown
+mkdir -p /public2/yijun-qian/official_weights
+gdown 1mU6MHzXMiq1m6GI-8gqT2zc2bdStuBXu \
+  -O /public2/yijun-qian/official_weights/avsr_trlrwlrs2lrs3vox2avsp_base.pth
+
+# 转成本仓库 key（本地已验证 1380 个张量，missing=0 / unexpected=0）
+cd /public2/yijun-qian/AutoAVSR_Replication
+python tools/convert_official_avsr_ckpt.py \
+  --src /public2/yijun-qian/official_weights/avsr_trlrwlrs2lrs3vox2avsp_base.pth \
+  --dst /public2/yijun-qian/official_weights/avsr_official_ours.pth
+
+# 评测（预期 WER ≈ 0.93%）
+python tools/test.py configs/avsr/avsr_lrs3_23h.py \
+  --checkpoint /public2/yijun-qian/official_weights/avsr_official_ours.pth \
+  --dump-file /public2/yijun-qian/official_weights/pred_avsr_official.tsv
+```
+
+> AVSR 需要每个片段有同名 `.wav`（`lrs3_video_seg16s/xxx.mp4` + `xxx.wav`）。
+> 23 h 从零训的 AVSR/VSR 天花板都不高（VSR 官方 23 h ckpt WER 96.6），
+> 想要论文数字需用 438 h/3448 h 或直接评测官方权重。
 
 ### 4.1 数据与依赖位置
 
@@ -523,9 +578,11 @@ optim_wrapper = dict(type='AmpOptimWrapper', loss_scale='dynamic',
 
 ## 7. 与官方实现的差异（务必知道）
 
-1. **权重不互通**：官方 `state_dict` 的 key 是 espnet 命名（`encoder.encoders.*`、
-   `frontend.frontend3D.*`），本仓库是等价但独立实现的命名。**不能用本仓库评官方
-   ckpt，也不能把官方 ckpt 灌进本仓库**。T1 请走官方仓库（指南 §6）。
+1. **权重可转换**：官方 key 是 espnet 命名，本仓库是等价命名的独立实现；
+   提供两个转换脚本，已验证 `missing=0 / unexpected=0`：
+   - VSR(main)：`tools/convert_official_ckpt.py`（`frontend.*`→`visual_backbone.*` 等）；
+   - **AVSR(v1.0.0)**：`tools/convert_official_avsr_ckpt.py`（`encoder.*`/`aux_encoder.*`/`fusion.*`）。
+   转换后可用本仓库 `tools/test.py` 评测（官方 AVSR 权重预期 WER≈0.93%）。
 2. **解码是两段式**：官方 `BatchBeamSearch` 是 CTC/attention **逐步联合**剪枝；本仓库
    是 attention beam(40) 生成候选 + CTC 前缀概率**末尾重打分**（`0.9*att + 0.1*ctc`）。
    beam、权重、无 LM、`length_bonus=0` 与官方一致，但在训练不充分时更容易出现
@@ -537,11 +594,16 @@ optim_wrapper = dict(type='AmpOptimWrapper', loss_scale='dynamic',
    解码只在 test 阶段做。
 6. **ckpt 平均放在 hook 里**：官方在 `train.py` 末尾 `ensemble()`，`--max-epochs<10`
    会去找 `epoch=-5.ckpt` 直接崩；这里取"实际存在的最后 K 个"，K < top_k 也不会崩。
-7. **CTC loss 的 reduce 方式**：`sum(loss) / sum(target_lengths)`，与官方
-   `CTC(..., reduce=True)` 一致；attention loss 用 label smoothing 0.1、按 batch
-   归一化（官方 `normalize_length=False`）。
-8. **Conformer conv 模块**用 `LayerNorm`（`norm='layer_norm'`，与 espnet 默认一致）；
-   如需 BatchNorm 可传 `norm='batch_norm'`。
+7. **CTC loss 归一化**：`sum(ctc) / batch_size`（与官方 `ctc.py` 的
+   `CTCLoss(reduction="sum") / th_pred.size(1)` 一致；此前误写成 `/ token 总数`）；
+   attention loss 用 label smoothing 0.1、按 batch 归一化（`normalize_length=False`）。
+8. **Conformer conv 模块**用 `BatchNorm1d`（与官方 `ConvolutionModule` 一致）；
+   FFN 激活为 ReLU、LayerNorm eps=1e-12、pos_bias xavier、pos_emb dropout、
+   decoder pre-norm + 末尾 after_norm——均已逐项对齐官方。
+10. **AVSR 主线**：`configs/avsr/avsr_lrs3_23h.py`（23 h，lr 2e-4）与
+    `avsr_lrs3_438h.py`（438 h，lr 1e-3），grad clip 5.0、max_frames 600（4090）。
+    官方 v1.0.0 的 AVSR 权重（`avsr_trlrwlrs2lrs3vox2avsp_base.pth`，3448 h，0.93% WER）
+    可用 §4.0 的转换脚本加载评测。
 9. **未实现**（有意不做）：官方 ckpt 加载、LM/WFST 重打分、多卡 DDP、VoxCeleb2/
    AVSpeech 自动标注链路（指南里已标为 T4/T5，单卡不做）。
 
@@ -624,6 +686,9 @@ optim_wrapper = dict(type='AmpOptimWrapper', loss_scale='dynamic',
   6 层 post-norm 在本任务上学不动（过拟合 4 条样本 300 步 acc 仅 0.06，beam/CTC 全空）。
   改回 pre-norm 后：600 步 **acc 0.98**、3/4 条 beam 与 gt 完全一致，CTC 也输出真实词。
   旧 ckpt 作废，需重训（`--work-dir .../vsr_lrs3_23h_fix`）。
+- **v2 正式训练结果（2026-12-13）**：官方对齐 + 梯度累积 4 + 1600 帧，50 epoch / 77k iter
+  （≈19k 优化步）。train acc 0.606，但 **val acc 峰值仍只有 0.3006（ep11）**、末轮 0.2714，
+  CTC loss 108→63.9；没有跑 test。结论：代码链路已通，天花板在数据/特征质量，下一步先验证视频内容。
 - **训练前自检工具**：`tools/check_train.py` 在 dummy 数据和真实配置上都能跑通
   （读一个 batch → loss 有限 → 反向 → 打印峰值显存），失败时会停在具体阶段
   （dataset / model / data / loss），便于逐条排查。

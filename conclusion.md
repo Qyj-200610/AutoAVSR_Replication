@@ -12,6 +12,17 @@
 
 ---
 
+## 0. 目标与主线（2026-12-14 起）
+
+- **最终目标：复现 Auto-AVSR 的 AVSR（音视频）模型**；VSR/ASR 只作消融/对照。
+- 官方结果（模型库）：VSR 23 h **96.6** %WER、VSR 438 h 36.7、VSR 3448 h 20.3；
+  **AVSR 3448 h 0.93 %WER**（`avsr_trlrwlrs2lrs3vox2avsp_base.pth`，v1.0.0）。
+- 关键结论：**23 h 从零训的天花板就是 ~100% WER**（官方 23 h ckpt 也为 96.6%），
+  所以我们 23 h 的 ~100% 不是代码 bug；v2 的 0.30 val acc 也落在同一上限内。
+- 已完成：AVSR 双流 `avsr_dummy` 训练/验证跑通；官方 v1.0.0 AVSR 权重转换工具
+  （`tools/convert_official_avsr_ckpt.py`）验证 1380 张量、missing=0 / unexpected=0；
+  新增 `configs/avsr/avsr_lrs3_23h.py` / `_438h.py`（clip 5.0，官方 v1.0.0 配方）。
+
 ## 1. 交付物
 
 | 类别 | 内容 |
@@ -93,6 +104,29 @@
   日志里暂时看不到预测内容 —— 已改 `tools/test.py`：测试结束会打印
   `[test] empty hypotheses: n/N` 和 3 条 `gt/hyp`，以后只同步 `work_dirs` 就能诊断。
 
+### 3.5 v2 正式训练（官方对齐 + 梯度累积，50 epoch）——**仍卡在 0.30**
+
+run `20261213_202737`：`max_frames=1600`、`accumulative_counts=4`、50 epoch，**77,049 iter ≈ 19k 优化步**
+（与官方 8 卡 75 epoch 的 18.7k 步同量级）。显存峰值约 15 GB。
+
+| epoch | train loss | ctc | att | train acc | val loss | val acc |
+|---|---|---|---|---|---|---|
+| 1 | 87.9 | 108.2 | 85.7 | 0.082 | 58.41 | 0.1803 |
+| 5 | 62.9 | 67.2 | 62.4 | 0.207 | 53.51 | 0.2638 |
+| 8 | 58.8 | 66.5 | 58.0 | 0.240 | 51.94 | 0.2888 |
+| **11** | — | — | — | — | 51.0 | **0.3006（最佳）** |
+| 15 | 51.6 | 65.7 | 50.0 | 0.327 | 50.42 | 0.2964 |
+| 20 | 47.0 | 65.1 | 45.0 | 0.395 | **50.32（最佳 loss）** | 0.2914 |
+| 30 | 40.5 | 64.6 | 37.8 | 0.526 | 51.11 | 0.2762 |
+| 50 | 36.3 | 63.9 | 33.3 | **0.606** | 52.87 | 0.2714 |
+
+- **train acc 0.606 vs val acc 0.30**：ep11 之后继续过拟合，和修复前完全一样的天花板；
+- CTC loss 只从 108 降到 63.9（官方全量 23h 会低得多），说明 CTC 分支仍学得很少；
+- 本次没有跑 test（`scalars` 无 `test/wer`）。
+
+**结论：训练流程/代码链路已经通了，但"val acc 0.30"这个天花板不是训练配置能解释的**——
+下一步应确认视频/标签质量（见 §9 P0），而不是继续调 lr/epoch。
+
 ### 3.4 结果判读：WER 97–101% 意味着什么
 
 100.73%（全量 avg10）与 97.77%（50 条 epoch_66）的形状，都基本等于「**绝大多数 utterance 的预测是空串**」：
@@ -153,6 +187,7 @@ python tools/inspect_tensorboard.py /public2/yijun-qian/AutoAVSR_Replication/wor
 | 9 | `--cfg-options ann_file=...` 没生效，仍读旧 label | 命令行覆盖容易漏 | config 内置 `label_root`；`tools/train.py` 启动打印 train/val/test 实际 `ann_file` |
 | 10 | test WER = 100.73%（≈ 空预测） | 表面像 eos 过早；实际是 #11 的 decoder 结构 bug | 换 `min_len`/纯 CTC/avg10 均无改善，排除了 beam search 与权重问题 |
 | 11 | 过拟合 4 条样本 300 步也学不会（acc≈0.06，beam/CTC 全空） | **`TransformerDecoderLayer` 写成了 post-norm**，官方 espnet 是 **pre-norm**；6 层 post-norm 在本任务上训不动（本地 6 层对照：post-norm acc≈0.14/0.43，pre-norm acc=1.000） | 改为 pre-norm；修复后 600 步 **acc 0.98**，3/4 条 beam 与 gt 完全一致（未对上的那条是同一 talk 的连续片段，画面极像） |
+| 13 | encoder `rel_diff ≈ 0` 被当成 bug | **官方 checkpoint 也一样**（projector 2.00% → L11 0.00%）：LayerNorm + 12 层残差下该指标本来就会变得很小 | 不再用 `rel_diff` 判断健康度，改用 val acc / WER |
 
 ## 6. WER 异常的排查计划（下一步）
 
@@ -222,15 +257,20 @@ python tools/test.py configs/vsr/vsr_lrs3_23h.py \
   之前"train acc 0.477 / val acc 0.30 / WER 100.73%"都是这个 bug 的表现。
 - **管线其余部分已验证**：数据读取、词表（5049）、loss/backward、TensorBoard、断点续训、评测工具均正常；19 个单测通过。
 - **下一步**：用修复后的代码重训 23 h（约 11 h，新 `work_dir`），再测 WER；通过后再考虑 438 h。
+- **v2 重训后仍是 val acc 0.30**：说明代码对齐后天花板没变，瓶颈在数据/特征质量或单卡规模，不是训练循环；下一步先验证视频内容（§9 P0）。
 
 ## 9. 后续计划
 
+> 2026-12-14：train/test 视频分布一致（ratio 1.0–1.5、mean 60–150），排除测试集损坏。
+> 官方 23 h ckpt WER 96.6%（v1.0.0）/93.0%（main）证明 23 h 天花板 ~100%。
+> 目标改为 **AVSR 主线**：
+
 | 优先级 | 事项 | 命令/说明 |
 |---|---|---|
-| P0 | 用修复后的 decoder 重训 23 h（新 work_dir，约 11 h） | `python -u tools/train.py configs/vsr/vsr_lrs3_23h.py --work-dir <REPO>/work_dirs/vsr_lrs3_23h_fix` |
-| P0 | 重训后先跑 `overfit_batch`（应几秒 acc≈1）再跑 test | `python tools/test.py configs/vsr/vsr_lrs3_23h.py --checkpoint .../best_val_loss_epoch_*.pth` |
-| P0 | 记录 test WER，与论文 23 h VSR 对比 | 用 `--dump-file` 抽看预测 |
-| P1 | 若 WER 仍明显差：全量 438 h（lr 1e-3，max_frames 1600） | `configs/vsr/vsr_lrs3_438h.py` |
+| P0 | 双流冒烟（合成数据） | `python tools/make_dummy_data.py && python tools/train.py configs/_smoke_/avsr_dummy.py` |
+| P0 | 用官方 v1.0.0 AVSR 权重（3448 h，0.93%）在本仓库评测 | `tools/convert_official_avsr_ckpt.py` → `configs/avsr/avsr_lrs3_23h.py` + `tools/test.py` |
+| P1 | 23 h AVSR 训练（lr 2e-4，max_frames 600） | `python -u tools/train.py configs/avsr/avsr_lrs3_23h.py` |
+| P1 | 438 h AVSR（lr 1e-3，单卡数天；多卡更实际） | `configs/avsr/avsr_lrs3_438h.py` |
 | P2 | 表 5 噪声评测（babble SNR 0/5/10） | `configs/avsr/avsr_lrs3_noise.py` |
 | P2 | ASR / AVSR 同流程跑通，凑齐论文表格 | `configs/asr/asr_lrs3_23h.py`、`configs/avsr/avsr_lrs3_eval.py` |
 
